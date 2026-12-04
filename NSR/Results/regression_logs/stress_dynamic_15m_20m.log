@@ -1,0 +1,10 @@
+
+=== Scale A: N=1,500,000 M=50 edges=15,000,992 (generated in 0.2s) ===
+  encode=0.56s (peak 2.17 GB) | C_layer(5-step ERZ + return hop)=0.57s (peak 3.09 GB) | faithful WTA query x500=47ms (peak 1.06 GB)
+  routing={'small': 26926523, 'mid': 0, 'hub': 0, 'arena_overflow': 0} | WTA rules=3 | held-out Hits@1=98.0% coverage=100.0%
+
+=== Scale B: N=2,000,000 M=50 edges=20,000,991 (generated in 0.3s) ===
+  encode=0.46s (peak 2.90 GB) | C_layer(5-step ERZ + return hop)=0.72s (peak 4.12 GB) | faithful WTA query x500=6ms (peak 1.41 GB)
+  routing={'small': 35892790, 'mid': 0, 'hub': 0, 'arena_overflow': 0} | WTA rules=3 | held-out Hits@1=98.2% coverage=100.0%
+
+ALL DYNAMIC 15M/20M STRESS SCALES PASSED

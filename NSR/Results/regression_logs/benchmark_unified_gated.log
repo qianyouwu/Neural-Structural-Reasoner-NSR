@@ -1,0 +1,23 @@
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+
+=== WN18RR (N=40,559, M=11, |train|=86,835, |valid|=2,824, |test|=2,924) ===
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+  channel features: valid 0.7s, test 0.5s (WTA-verified 2-hop rules: 42)
+[I 2026-12-04 11:02:37,818] A new study created in memory with name: no-name-fd1fb307-3dee-41b6-822a-1f734c94d804
+  setting                      valid MRR  test MRR    H@1    H@3   H@10
+  (a) structural baseline         0.3947    0.3946  39.40  39.50  39.50
+  (b) structural multi-channel    0.3945    0.3930  39.12  39.43  39.50
+  (c) with popularity prior       0.4044    0.4037  39.16  40.70  42.58
+  (d) with struct. equivalence    0.4046    0.4044  39.23  40.77  42.51
+  reference: dynamical model in this repo (verify_dynamic_scalable) / Final_Results.md 0.4795 / paper Table 2 0.4720
+  (b) weights: {'w_direct': 1.5704, 'w_wrr': 0.3993, 'w_c2max': 1.0285, 'w_c2sum': 1.1848, 'alpha_2': 0.2844, 'w_c3max': 0.0, 'w_c3sum': 0.0, 'alpha_3': 1.0, 'w_pop': 0.0, 'w_se': 0.0, 'agg_mode': 'max'}
+  (c) weights: {'w_direct': 1.2307, 'w_wrr': 1.8517, 'w_c2max': 0.4834, 'w_c2sum': 0.6481, 'alpha_2': 0.5962, 'w_c3max': 0.0, 'w_c3sum': 0.0, 'alpha_3': 1.0, 'w_pop': 0.029, 'w_se': 0.0, 'agg_mode': 'max'}
+  (d) weights: {'w_direct': 1.7963, 'w_wrr': 0.2534, 'w_c2max': 0.97, 'w_c2sum': 0.4436, 'alpha_2': 0.5108, 'w_c3max': 0.0, 'w_c3sum': 0.0, 'alpha_3': 1.0, 'w_pop': 0.0066, 'w_se': 0.2651, 'agg_mode': 'max'}
+
+wrote /tmp/regression_unified.json

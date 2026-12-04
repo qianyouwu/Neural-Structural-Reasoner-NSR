@@ -1,0 +1,36 @@
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+
+== WN18RR (N=40,559, queries=2,924) ==
+  [OK] default (baseline)   index: sparse=0.394394 dense=0.394394 (d=+0.0e+00) | random: sparse=0.3939 dense=0.3940 diff=-0.0001 (tol 0.0020)
+  [OK] pop only             index: sparse=0.016198 dense=0.016198 (d=+0.0e+00) | random: sparse=0.0162 dense=0.0162 diff=+0.0000 (tol 0.0020)
+  [OK] direct + pop         index: sparse=0.070011 dense=0.070011 (d=+0.0e+00) | random: sparse=0.0700 dense=0.0700 diff=-0.0000 (tol 0.0020)
+  [OK] all channels         index: sparse=0.393315 dense=0.393315 (d=+0.0e+00) | random: sparse=0.3933 dense=0.3933 diff=-0.0000 (tol 0.0020)
+You're trying to map triples with 30 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 28 from 20466 triples were filtered out
+You're trying to map triples with 9 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 9 from 17535 triples were filtered out
+
+== FB15K-237 (N=14,505, queries=4,000) ==
+  [OK] default (baseline)   index: sparse=0.239156 dense=0.239156 (d=+0.0e+00) | random: sparse=0.2399 dense=0.2383 diff=+0.0015 (tol 0.0028)
+  [OK] pop only             index: sparse=0.057528 dense=0.057528 (d=+0.0e+00) | random: sparse=0.0575 dense=0.0575 diff=-0.0000 (tol 0.0020)
+  [OK] direct + pop         index: sparse=0.141756 dense=0.141756 (d=+0.0e+00) | random: sparse=0.1418 dense=0.1418 diff=-0.0000 (tol 0.0020)
+  [OK] all channels         index: sparse=0.298132 dense=0.298132 (d=+0.0e+00) | random: sparse=0.2981 dense=0.2981 diff=+0.0000 (tol 0.0020)
+You're trying to map triples with 18 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 18 from 5000 triples were filtered out
+You're trying to map triples with 22 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 22 from 5000 triples were filtered out
+
+== YAGO3-10 (N=123,143, queries=4,000) ==
+  [OK] default (baseline)   index: sparse=0.516184 dense=0.516184 (d=+0.0e+00) | random: sparse=0.5176 dense=0.5164 diff=+0.0012 (tol 0.0027)
+  [OK] pop only             index: sparse=0.065173 dense=0.065173 (d=+0.0e+00) | random: sparse=0.0652 dense=0.0652 diff=-0.0000 (tol 0.0020)
+  [OK] direct + pop         index: sparse=0.227273 dense=0.227273 (d=+0.0e+00) | random: sparse=0.2273 dense=0.2273 diff=-0.0000 (tol 0.0020)
+  [OK] all channels         index: sparse=0.583383 dense=0.583383 (d=+0.0e+00) | random: sparse=0.5834 dense=0.5834 diff=-0.0000 (tol 0.0020)
+
+SPARSE CHANNEL EVALUATION == DENSE REFERENCE

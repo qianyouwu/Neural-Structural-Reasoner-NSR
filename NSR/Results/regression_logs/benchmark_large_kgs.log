@@ -1,0 +1,30 @@
+
+=== Hetionet: N=45,158 M=24 |train|=1,800,157 eval valid/test=(984, 976) of (225020, 225020) ===
+  encode: 0.3s, peak VRAM 0.24 GB
+  W_RR (symmetrised Oja): 0.2s
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+  C layer: 0.6s, peak VRAM 1.04 GB, routing {'small': 161136, 'mid': 39535, 'hub': 227, 'arena_overflow': 0}
+  WTA-verified 2-hop rules: 74; ERZ readout graph edges: 3,600,314 (training edges 1,800,157)
+  test (976 queries, filtered, max agg): MRR=0.0558 H@1=2.77 H@3=5.53 H@10=11.89 [22.5s]
+  valid (984 queries, filtered, max agg): MRR=0.0553 H@1=3.05 H@3=5.18 H@10=11.28 [21.5s]
+
+=== CoDEx-L: N=77,951 M=69 |train|=551,193 eval valid/test=(752, 748) of (30622, 30622) ===
+  encode: 0.0s, peak VRAM 0.08 GB
+  W_RR (symmetrised Oja): 0.0s
+  C layer: 0.2s, peak VRAM 0.52 GB, routing {'small': 376733, 'mid': 3477, 'hub': 93, 'arena_overflow': 0}
+  WTA-verified 2-hop rules: 714; ERZ readout graph edges: 1,102,386 (training edges 551,193)
+  test (748 queries, filtered, max agg): MRR=0.1261 H@1=10.56 H@3=14.04 H@10=16.31 [8.7s]
+  valid (752 queries, filtered, max agg): MRR=0.1460 H@1=12.77 H@3=16.22 H@10=17.42 [9.2s]
+
+=== DB100K: N=99,604 M=470 |train|=597,482 eval valid/test=(682, 679) of (49997, 50000) ===
+  encode: 0.0s, peak VRAM 0.08 GB
+  W_RR (symmetrised Oja): 0.0s
+  C layer: 0.2s, peak VRAM 0.80 GB, routing {'small': 449355, 'mid': 4838, 'hub': 46, 'arena_overflow': 0}
+  WTA-verified 2-hop rules: 6,727; ERZ readout graph edges: 1,194,496 (training edges 597,482)
+  test (679 queries, filtered, max agg): MRR=0.1484 H@1=12.81 H@3=16.49 H@10=18.56 [11.7s]
+  valid (682 queries, filtered, max agg): MRR=0.1511 H@1=12.46 H@3=17.16 H@10=19.50 [12.4s]
+
+written /tmp/regression_large_kgs.json

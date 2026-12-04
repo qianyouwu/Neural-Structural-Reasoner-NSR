@@ -59,13 +59,29 @@ def _gpu_lexsort3(
 ) -> torch.Tensor:
     """Exact GPU lexicographic argsort of int32 keys (a asc, b asc, c asc).
 
-    ``max_*`` are exclusive upper bounds of the key fields. A single 63-bit packed-key
-    radix sort is used when 24 + 15 + 24 bits suffice (entities < 2^24, relations < 2^15);
-    otherwise an exact multi-pass stable sort (same ordering as ``np.lexsort((c, b, a))``).
+    ``max_*`` are exclusive upper bounds of the key fields. A single packed-key sort is used when the
+    three fields fit in 63 bits: with the fixed 24 + 15 + 24 bit layout when the bounds allow it,
+    otherwise with a layout sized to the actual bounds. The sized layout is built in place, so only
+    two int64 buffers of the record count are live before the sort (the C layer sorts tens of
+    millions of ERZ records by ``(u, v, r)``, where ``v`` does not fit in 15 bits). Otherwise an
+    exact multi-pass stable sort is used. Every path returns the stable lexicographic permutation of
+    ``np.lexsort((c, b, a))`` (``diagnostics/verify_gpu_lexsort3_exact.py``).
     """
-    a64, b64, c64 = a.to(torch.int64), b.to(torch.int64), c.to(torch.int64)
     if max_a <= (1 << 24) and max_b <= (1 << 15) and max_c <= (1 << 24):
+        a64, b64, c64 = a.to(torch.int64), b.to(torch.int64), c.to(torch.int64)
         return torch.argsort((a64 << 39) | (b64 << 24) | c64)
+    ba, bb, bc = ((m - 1).bit_length() if m > 1 else 0 for m in (max_a, max_b, max_c))
+    if ba + bb + bc <= 63:
+        key = a.to(torch.int64)
+        key <<= bb + bc
+        tmp = b.to(torch.int64)
+        tmp <<= bc
+        key |= tmp
+        tmp.copy_(c)
+        key |= tmp
+        del tmp
+        return torch.argsort(key, stable=True)
+    a64, b64, c64 = a.to(torch.int64), b.to(torch.int64), c.to(torch.int64)
     idx = torch.argsort(c64)
     if max_a * max_b <= (1 << 62):
         return idx[torch.argsort(a64[idx] * max_b + b64[idx], stable=True)]

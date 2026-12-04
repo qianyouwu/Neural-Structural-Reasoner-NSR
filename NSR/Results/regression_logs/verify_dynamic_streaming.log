@@ -1,0 +1,108 @@
+==============================================================================
+PART A: single-fact updates vs. from-scratch retrain (self-loops + multi-relations)
+==============================================================================
+  [OK] seed 11: 116 applied single-fact ops, 0 mismatches | |T|=140
+  [OK] seed 23: 119 applied single-fact ops, 0 mismatches | |T|=165
+  [OK] seed 37: 118 applied single-fact ops, 0 mismatches | |T|=144
+  [OK] seed 51: 117 applied single-fact ops, 0 mismatches | |T|=147
+  470 operations, 0 mismatches | ERZ cells re-run per fact: mean=14.5 max=37 | transition rows changed per fact: mean=1.5 | latency per fact: mean=2.76ms max=4.09ms
+
+==============================================================================
+PART B: NATIONS - streaming single facts on the dynamical model vs. from-scratch retrain
+==============================================================================
+  init (retrain + host mirror): 1.54s | |T|=1,592 rules=349,127
+  [OK] checkpoint 0 (no delta)            |T|=1,592 C_support_equal=True C_hits_equal=True rules_equal=True rules=349,127 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  phase 1 (100 single insertions + 5 duplicates): 100 applied / 5 no-op in 35.70s
+  [OK] after 100 insertions               |T|=1,692 C_support_equal=True C_hits_equal=True rules_equal=True rules=360,668 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  phase 2 (40 single deletions + 10 absent): 40 applied / 10 no-op in 14.80s
+  [OK] after 50 deletions                 |T|=1,652 C_support_equal=True C_hits_equal=True rules_equal=True rules=354,817 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  mini-batch 1: 4 applied / 6 no-op in 1.34s
+  [OK] after mini-batch 1                 |T|=1,648 C_support_equal=True C_hits_equal=True rules_equal=True rules=354,902 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  mini-batch 2: 6 applied / 2 no-op in 2.18s
+  [OK] after mini-batch 2                 |T|=1,654 C_support_equal=True C_hits_equal=True rules_equal=True rules=358,494 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  mini-batch 3: 5 applied / 0 no-op in 1.55s
+  [OK] after mini-batch 3                 |T|=1,651 C_support_equal=True C_hits_equal=True rules_equal=True rules=357,769 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  [insert] applied=107 | latency ms: mean=351.88 median=355.16 p95=520.58 max=649.11 | ERZ cells re-run mean=728.0 | transition rows changed mean=1.9 | support pairs touched mean=251.7 | hit keys touched mean=7792.2 | rules changed mean=10685.1 (max 15256) | rule-change fraction mean=3.00e-02 | effective update ratio mean=7.75e-04 | rule-update locality min=1.00
+  [delete] applied=48 | latency ms: mean=365.02 median=361.60 p95=581.40 max=623.62 | ERZ cells re-run mean=742.8 | transition rows changed mean=2.0 | support pairs touched mean=260.8 | hit keys touched mean=8056.3 | rules changed mean=11121.5 (max 15124) | rule-change fraction mean=3.12e-02 | effective update ratio mean=8.03e-04 | rule-update locality min=1.00
+  [no-op] 0 operations (duplicate insertions / deletions of absent facts)
+  retrain from scratch for comparison: 0.00s
+
+==============================================================================
+PART B: KINSHIP - streaming single facts on the dynamical model vs. from-scratch retrain
+==============================================================================
+  init (retrain + host mirror): 5.83s | |T|=8,544 rules=6,355
+  [OK] checkpoint 0 (no delta)            |T|=8,544 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,355 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  phase 1 (100 single insertions + 5 duplicates): 100 applied / 5 no-op in 6.93s
+  [OK] after 100 insertions               |T|=8,644 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,417 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  phase 2 (40 single deletions + 10 absent): 40 applied / 10 no-op in 2.89s
+  [OK] after 50 deletions                 |T|=8,604 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,398 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  mini-batch 1: 4 applied / 6 no-op in 0.20s
+  [OK] after mini-batch 1                 |T|=8,600 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,396 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  mini-batch 2: 6 applied / 2 no-op in 0.35s
+  [OK] after mini-batch 2                 |T|=8,606 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,399 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  mini-batch 3: 5 applied / 0 no-op in 0.28s
+  [OK] after mini-batch 3                 |T|=8,603 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,398 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=100 max_diff=0.0e+00
+  [insert] applied=107 | latency ms: mean=66.72 median=59.91 p95=132.93 max=147.14 | ERZ cells re-run mean=764.2 | transition rows changed mean=1.9 | support pairs touched mean=110.2 | hit keys touched mean=308.0 | rules changed mean=383.6 (max 501) | rule-change fraction mean=6.00e-02 | effective update ratio mean=7.61e-04 | rule-update locality min=1.00
+  [delete] applied=48 | latency ms: mean=67.81 median=60.80 p95=131.16 max=149.39 | ERZ cells re-run mean=782.2 | transition rows changed mean=2.0 | support pairs touched mean=116.4 | hit keys touched mean=330.9 | rules changed mean=401.3 (max 488) | rule-change fraction mean=6.26e-02 | effective update ratio mean=8.07e-04 | rule-update locality min=1.00
+  [no-op] 0 operations (duplicate insertions / deletions of absent facts)
+  retrain from scratch for comparison: 0.00s
+
+==============================================================================
+PART B: WN18RR - streaming single facts on the dynamical model vs. from-scratch retrain
+==============================================================================
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+  init (retrain + host mirror): 1.63s | |T|=86,835 rules=39
+  [OK] checkpoint 0 (no delta)            |T|=86,835 C_support_equal=True C_hits_equal=True rules_equal=True rules=39 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=53 max_diff=0.0e+00
+  phase 1 (100 single insertions + 5 duplicates): 100 applied / 5 no-op in 1.99s
+  [OK] after 100 insertions               |T|=86,935 C_support_equal=True C_hits_equal=True rules_equal=True rules=39 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=53 max_diff=0.0e+00
+  phase 2 (40 single deletions + 10 absent): 40 applied / 10 no-op in 0.86s
+  [OK] after 50 deletions                 |T|=86,895 C_support_equal=True C_hits_equal=True rules_equal=True rules=39 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=53 max_diff=0.0e+00
+  mini-batch 1: 4 applied / 6 no-op in 0.07s
+  [OK] after mini-batch 1                 |T|=86,891 C_support_equal=True C_hits_equal=True rules_equal=True rules=39 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=53 max_diff=0.0e+00
+  mini-batch 2: 6 applied / 2 no-op in 0.12s
+  [OK] after mini-batch 2                 |T|=86,897 C_support_equal=True C_hits_equal=True rules_equal=True rules=39 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=53 max_diff=0.0e+00
+  mini-batch 3: 5 applied / 0 no-op in 0.09s
+  [OK] after mini-batch 3                 |T|=86,894 C_support_equal=True C_hits_equal=True rules_equal=True rules=39 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=53 max_diff=0.0e+00
+  [insert] applied=107 | latency ms: mean=19.78 median=15.99 p95=48.98 max=68.55 | ERZ cells re-run mean=88.3 | transition rows changed mean=1.9 | support pairs touched mean=9.1 | hit keys touched mean=1.0 | rules changed mean=0.7 (max 10) | rule-change fraction mean=1.68e-02 | effective update ratio mean=1.40e-02 | rule-update locality min=1.00
+  [delete] applied=48 | latency ms: mean=20.62 median=16.22 p95=50.84 max=68.54 | ERZ cells re-run mean=92.8 | transition rows changed mean=2.0 | support pairs touched mean=10.1 | hit keys touched mean=1.4 | rules changed mean=0.9 (max 6) | rule-change fraction mean=2.24e-02 | effective update ratio mean=1.91e-02 | rule-update locality min=1.00
+  [no-op] 0 operations (duplicate insertions / deletions of absent facts)
+  retrain from scratch for comparison: 0.00s
+
+==============================================================================
+PART B: FB15K-237 - streaming single facts on the dynamical model vs. from-scratch retrain
+==============================================================================
+You're trying to map triples with 30 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 28 from 20466 triples were filtered out
+You're trying to map triples with 9 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 9 from 17535 triples were filtered out
+  init (retrain + host mirror): 158.03s | |T|=272,115 rules=6,144
+  [OK] checkpoint 0 (no delta)            |T|=272,115 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,144 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=87 max_diff=0.0e+00
+  phase 1 (100 single insertions + 5 duplicates): 100 applied / 5 no-op in 59.82s
+  [OK] after 100 insertions               |T|=272,215 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,146 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=87 max_diff=0.0e+00
+  phase 2 (40 single deletions + 10 absent): 40 applied / 10 no-op in 23.94s
+  [OK] after 50 deletions                 |T|=272,175 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,146 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=87 max_diff=0.0e+00
+  mini-batch 1: 4 applied / 6 no-op in 1.00s
+  [OK] after mini-batch 1                 |T|=272,171 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,146 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=87 max_diff=0.0e+00
+  mini-batch 2: 6 applied / 2 no-op in 3.46s
+  [OK] after mini-batch 2                 |T|=272,177 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,146 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=87 max_diff=0.0e+00
+  mini-batch 3: 5 applied / 0 no-op in 6.26s
+  [OK] after mini-batch 3                 |T|=272,174 C_support_equal=True C_hits_equal=True rules_equal=True rules=6,146 max_conf_diff=0.0e+00 max_W_diff=0.0e+00 | 100 faithful queries: nonempty=87 max_diff=0.0e+00
+  [insert] applied=107 | latency ms: mean=563.09 median=440.77 p95=1149.92 max=2949.77 | ERZ cells re-run mean=3893.9 | transition rows changed mean=1.9 | support pairs touched mean=46.3 | hit keys touched mean=7.9 | rules changed mean=10.0 (max 80) | rule-change fraction mean=1.63e-03 | effective update ratio mean=4.39e-04 | rule-update locality min=1.00
+  [delete] applied=48 | latency ms: mean=614.73 median=478.28 p95=1343.83 max=3045.68 | ERZ cells re-run mean=4593.3 | transition rows changed mean=2.0 | support pairs touched mean=45.6 | hit keys touched mean=7.6 | rules changed mean=9.1 (max 59) | rule-change fraction mean=1.49e-03 | effective update ratio mean=4.71e-04 | rule-update locality min=1.00
+  [no-op] 0 operations (duplicate insertions / deletions of absent facts)
+  retrain from scratch for comparison: 0.00s
+
+==============================================================================
+PART C: EMA C learning (order-sensitive) - exact statistics, weights after refresh_ema()
+==============================================================================
+  [OK] exact statistics after 40 operations: C_support_equal=True C_hits_equal=True
+  [OK] refresh_ema() replays the from-scratch pass (0.003s): max|W - retrain| = 0.0e+00
+
+ALL DYNAMIC STREAMING TESTS PASSED!

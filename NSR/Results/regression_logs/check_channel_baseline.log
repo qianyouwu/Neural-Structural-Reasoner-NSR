@@ -1,0 +1,45 @@
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+
+== WN18RR (agg=max, alpha=1.0; 1500 test queries) ==
+  rules above the confidence threshold: 42 | WTA-verified rule pairs in the query CSR: 42
+  largest score difference on entities scored by both: 0.00e+00 (queries with a difference > 1e-6: 0)
+  positive-score entities of the model missing from the channel candidates: 0 in 0 queries (largest dropped score 0.0000)
+  positive-score channel candidates absent from the model's read-out: 0
+  MRR on these queries: channel baseline 0.4957 | evaluate.py 0.4958 (difference -0.0000)
+  same scores ranked by verify_dynamic_scalable (scored target before half of its ties): MRR 0.4962
+  [OK] WN18RR
+You're trying to map triples with 30 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 28 from 20466 triples were filtered out
+You're trying to map triples with 9 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 9 from 17535 triples were filtered out
+
+== FB15K-237 (agg=max, alpha=1.0; 1500 test queries) ==
+  rules above the confidence threshold: 6,144 | WTA-verified rule pairs in the query CSR: 6,073
+  largest score difference on entities scored by both: 0.00e+00 (queries with a difference > 1e-6: 0)
+  positive-score entities of the model missing from the channel candidates: 0 in 0 queries (largest dropped score 0.0000)
+  positive-score channel candidates absent from the model's read-out: 0
+  MRR on these queries: channel baseline 0.2166 | evaluate.py 0.2162 (difference +0.0004)
+  same scores ranked by verify_dynamic_scalable (scored target before half of its ties): MRR 0.2157
+  [OK] FB15K-237
+You're trying to map triples with 18 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 18 from 5000 triples were filtered out
+You're trying to map triples with 22 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 22 from 5000 triples were filtered out
+
+== YAGO3-10 (agg=add, alpha=1.216; 1500 test queries) ==
+  rules above the confidence threshold: 287 | WTA-verified rule pairs in the query CSR: 271
+  largest score difference on entities scored by both: 0.00e+00 (queries with a difference > 1e-6: 0)
+  positive-score entities of the model missing from the channel candidates: 0 in 0 queries (largest dropped score 0.0000)
+  positive-score channel candidates absent from the model's read-out: 0
+  MRR on these queries: channel baseline 0.5057 | evaluate.py 0.5054 (difference +0.0004)
+  same scores ranked by verify_dynamic_scalable (scored target before half of its ties): MRR 0.5119
+  [OK] YAGO3-10
+
+CHANNEL BASELINE == MODEL'S OWN QUERY FUNCTION

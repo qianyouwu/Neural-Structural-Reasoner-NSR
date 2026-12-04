@@ -1,0 +1,30 @@
+== Part A: random keys with many ties ==
+  [OK] (u, v, r) bounds of WN18RR                           n=  400,000 path=sized packed  == previous: True  == np.lexsort: True
+  [OK] (u, v, r) bounds of FB15K-237                        n=  400,000 path=fixed packed  == previous: True  == np.lexsort: True
+  [OK] (u, v, r) bounds of the 20M-edge graph               n=2,000,000 path=sized packed  == previous: True  == np.lexsort: True
+  [OK] fixed layout at its exact bounds                     n=  200,000 path=fixed packed  == previous: True  == np.lexsort: True
+  [OK] old packed layout (u, r, v)                          n=  200,000 path=fixed packed  == previous: True  == np.lexsort: True
+  [OK] 31 + 31 + 0 = 62 bits                                n=  200,000 path=sized packed  == previous: True  == np.lexsort: True
+  [OK] 31 + 31 + 2 = 64 bits                                n=  200,000 path=multi-pass    == previous: True  == np.lexsort: True
+
+== Part B: the calls made by learn_C_layer on real graphs ==
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+  WN18RR: 1 sort call(s) intercepted
+  [OK] call 0: n=173,656 bounds=(40559, 22, 40559) path=fixed packed  == previous: True
+You're trying to map triples with 30 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 28 from 20466 triples were filtered out
+You're trying to map triples with 9 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 9 from 17535 triples were filtered out
+  FB15K-237: 3 sort call(s) intercepted
+  [OK] call 0: n=540,980 bounds=(14505, 474, 14505) path=fixed packed  == previous: True
+  [OK] call 1: n=540,980 bounds=(14505, 14505, 474) path=fixed packed  == previous: True
+  [OK] call 2: n=270,490 bounds=(14505, 14505, 474) path=fixed packed  == previous: True
+
+GPU LEXSORT3 == PREVIOUS IMPLEMENTATION == NP.LEXSORT

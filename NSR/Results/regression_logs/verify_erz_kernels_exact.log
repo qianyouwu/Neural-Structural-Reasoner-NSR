@@ -1,0 +1,86 @@
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+
+=== v0 snapshot comparison: WN18RR ===
+  W_RR bit-identical to v0
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+  [OK] mode=ema C_support_equal=True rules_equal=True rules=42 max_conf_diff=0.00e+00 dense_hits_equal=True
+         learn_C_layer: new=0.137s vs v0=0.131s (1.0x) | routing={'small': 103133, 'mid': 373, 'hub': 3, 'arena_overflow': 0}
+
+=== ERZ differential checks: WN18RR (N=40,559, |T|=86,835) ===
+  W_ZZ-degree census: small=103,133 mid=373 hub=3
+  [OK] default routing, use_WRR=False                 queries= 147 nonempty= 135 max|diff|=0.00e+00 key_mismatch=0
+  [OK] default routing, use_WRR=True                  queries= 147 nonempty= 135 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=False             queries= 147 nonempty= 135 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=True              queries= 147 nonempty= 135 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=False     queries= 147 nonempty= 135 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=True      queries= 147 nonempty= 135 max|diff|=0.00e+00 key_mismatch=0
+  saturation flagged by the shared-memory kernel on 3/68 low-degree cells
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR off queries=  68 nonempty=  48 max|diff|=0.00e+00 key_mismatch=0
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR on queries=  68 nonempty=  48 max|diff|=0.00e+00 key_mismatch=0
+You're trying to map triples with 30 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 28 from 20466 triples were filtered out
+You're trying to map triples with 9 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 9 from 17535 triples were filtered out
+
+=== v0 snapshot comparison: FB15K-237 ===
+  W_RR bit-identical to v0
+  [OK] mode=running_mean C_support_equal=True rules_equal=True rules=6,144 max_conf_diff=0.00e+00 dense_hits_equal=True
+         learn_C_layer: new=0.044s vs v0=0.448s (10.2x) | routing={'small': 145749, 'mid': 3921, 'hub': 19, 'arena_overflow': 0}
+
+=== ERZ differential checks: FB15K-237 (N=14,505, |T|=272,115) ===
+  W_ZZ-degree census: small=145,749 mid=3,921 hub=19
+  [OK] default routing, use_WRR=False                 queries= 163 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] default routing, use_WRR=True                  queries= 163 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=False             queries= 163 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=True              queries= 163 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=False     queries= 163 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=True      queries= 163 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  saturation flagged by the shared-memory kernel on 31/65 low-degree cells
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR off queries=  65 nonempty=  56 max|diff|=0.00e+00 key_mismatch=0
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR on queries=  65 nonempty=  56 max|diff|=0.00e+00 key_mismatch=0
+You're trying to map triples with 18 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 18 from 5000 triples were filtered out
+You're trying to map triples with 22 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 22 from 5000 triples were filtered out
+
+=== v0 snapshot comparison: YAGO3-10 ===
+  W_RR bit-identical to v0
+  [OK] mode=running_mean C_support_equal=True rules_equal=True rules=287 max_conf_diff=0.00e+00 dense_hits_equal=True
+         learn_C_layer: new=0.130s vs v0=1.402s (10.8x) | routing={'small': 379773, 'mid': 12332, 'hub': 17, 'arena_overflow': 0}
+
+=== ERZ differential checks: YAGO3-10 (N=123,143, |T|=1,079,040) ===
+  W_ZZ-degree census: small=379,773 mid=12,332 hub=17
+  [OK] default routing, use_WRR=False                 queries= 161 nonempty= 146 max|diff|=0.00e+00 key_mismatch=0
+  [OK] default routing, use_WRR=True                  queries= 161 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=False             queries= 161 nonempty= 146 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=True              queries= 161 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=False     queries= 161 nonempty= 146 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=True      queries= 161 nonempty= 147 max|diff|=0.00e+00 key_mismatch=0
+  saturation flagged by the shared-memory kernel on 35/65 low-degree cells
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR off queries=  65 nonempty=  55 max|diff|=0.00e+00 key_mismatch=0
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR on queries=  65 nonempty=  55 max|diff|=0.00e+00 key_mismatch=0
+
+=== ERZ differential checks: synthetic hub graph (N=40,000, |T|=194,996) ===
+  W_ZZ-degree census: small=270,341 mid=300 hub=2
+  [OK] default routing, use_WRR=False                 queries= 146 nonempty= 133 max|diff|=0.00e+00 key_mismatch=0
+  [OK] default routing, use_WRR=True                  queries= 146 nonempty= 133 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=False             queries= 146 nonempty= 133 max|diff|=0.00e+00 key_mismatch=0
+  [OK] small path disabled, use_WRR=True              queries= 146 nonempty= 133 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=False     queries= 146 nonempty= 133 max|diff|=0.00e+00 key_mismatch=0
+  [OK] tiny arena (dense fallback), use_WRR=True      queries= 146 nonempty= 133 max|diff|=0.00e+00 key_mismatch=0
+  saturation flagged by the shared-memory kernel on 2/67 low-degree cells
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR off queries=  67 nonempty=  28 max|diff|=0.00e+00 key_mismatch=0
+  [OK] i_e_delay=1 saturation -> dense fallback, W_RR on queries=  67 nonempty=  28 max|diff|=0.00e+00 key_mismatch=0
+
+=== v0 snapshot comparison: synthetic hub graph ===
+  W_RR bit-identical to v0
+  [OK] mode=running_mean C_support_equal=True rules_equal=True rules=42 max_conf_diff=0.00e+00 dense_hits_equal=True
+         learn_C_layer: new=0.037s vs v0=0.331s (9.0x) | routing={'small': 270341, 'mid': 300, 'hub': 2, 'arena_overflow': 0}
+
+ALL ERZ KERNEL DIFFERENTIAL CHECKS PASSED!

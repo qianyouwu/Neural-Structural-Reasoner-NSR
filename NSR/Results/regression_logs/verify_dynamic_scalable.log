@@ -1,0 +1,50 @@
+===========================================================================
+PART 1: STRICT EQUIVALENCE vs ORIGINAL NSR_Dynamic.py (NATIONS & KINSHIP)
+===========================================================================
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse invariant checks are implicitly disabled. Memory errors (e.g. SEGFAULT) will occur when operating on a sparse tensor which violates the invariants, but checks incur performance overhead. To silence this warning, explicitly opt in or out. See `torch.sparse.check_sparse_tensor_invariants.__doc__` for guidance.  (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/Context.cpp:916.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+/home/wqy/ai/Neural-Structural-Reasoner-NSR/NSR/NSR_Dynamic_Scalable.py:457: UserWarning: Sparse CSR tensor support is in beta state. If you miss a functionality in the sparse tensor support, please submit a feature request to https://github.com/pytorch/pytorch/issues. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/SparseCsrTensorImpl.cpp:49.)
+  self._W_ZZ_comp_gpu = torch.sparse_csr_tensor(
+[NATIONS Scalable Faithful GPU] enc+WRR=0.361s | C_train=0.074s | eval_top5%=0.424s (MRR=0.8003, H@1=68.66%) | eval_100%_rules=2.331s (MRR=0.8003, H@1=68.66%) | batched_100%_201q=0.145s
+  [TRAJECTORY & WEIGHT CHECK vs NSR_Dynamic.py] 5-step X_E_diff=4.32e-08 | 5-step X_R_diff=1.34e-08 | W_RR_diff=6.66e-16 | batch_vs_single=0.00e+00 | active_rules=149799 (ref 149799)
+[KINSHIP Scalable Faithful GPU] enc+WRR=0.019s | C_train=0.013s (orig 146.3s -> 10885x!) | eval_100%=1.053s (orig 17.85s -> 16.9x!) | MRR=0.6537 (ref 0.6537) | H@1=54.56% (ref 54.56%) | rules=1995
+
+===========================================================================
+PART 2: FAITHFUL NEURAL DYNAMICS ON LARGE REAL KGs (WN18RR / FB15K-237 / YAGO3-10)
+===========================================================================
+You're trying to map triples with 212 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3134 triples were filtered out
+You're trying to map triples with 211 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 210 from 3034 triples were filtered out
+
+>>> WN18RR: N=40,559, M=11, K=22, |T|=86,835 | (Original NSR_Dynamic.__init__ W_comp_comp_fix alone = 0.00 GB!)
+  [FAITHFUL GPU TIMING] enc_Z(103,509 vs 892,298)=0.03s | W_RR=0.00s | C_layer(ema)=0.06s | query_all(2924)=0.06s
+  [FAITHFUL GPU MEMORY] VRAM_cur=7.2MB | VRAM_peak=67.2MB
+  [FAITHFUL ACCURACY  ] MRR=0.3942 | H@1=39.36% | H@3=39.43% | H@10=39.50% | rules=42 | sample_5step_active_Z=[0, 0, 1, 2, 1]
+You're trying to map triples with 30 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 28 from 20466 triples were filtered out
+You're trying to map triples with 9 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 9 from 17535 triples were filtered out
+
+>>> FB15K-237: N=14,505, M=237, K=474, |T|=272,115 | (Original NSR_Dynamic.__init__ W_comp_comp_fix alone = 403.83 GB!)
+  [FAITHFUL GPU TIMING] enc_Z(149,689 vs 6,875,370)=0.09s | W_RR=0.02s | C_layer(running_mean)=0.04s | query_all(20438)=1.60s
+  [FAITHFUL GPU MEMORY] VRAM_cur=16.5MB | VRAM_peak=555.1MB
+  [FAITHFUL ACCURACY  ] MRR=0.2221 | H@1=17.63% | H@3=23.66% | H@10=30.11% | rules=6144 | sample_5step_active_Z=[0, 0, 1, 1, 1]
+You're trying to map triples with 18 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 18 from 5000 triples were filtered out
+You're trying to map triples with 22 entities and 0 relations that are not in the training set. These triples will be excluded from the mapping.
+In total 22 from 5000 triples were filtered out
+
+>>> YAGO3-10: N=123,143, M=37, K=74, |T|=1,079,040 | (Original NSR_Dynamic.__init__ W_comp_comp_fix alone = 0.24 GB!)
+  [FAITHFUL GPU TIMING] enc_Z(392,122 vs 9,112,582)=0.39s | W_RR=0.06s | C_layer(running_mean)=0.13s | query_all(4982)=0.19s
+  [FAITHFUL GPU MEMORY] VRAM_cur=57.0MB | VRAM_peak=484.3MB
+  [FAITHFUL ACCURACY  ] MRR=0.5144 | H@1=46.13% | H@3=56.78% | H@10=58.83% | rules=287 | sample_5step_active_Z=[0, 0, 1, 1, 10173]
+
+===========================================================================
+PART 3: FAITHFUL NEURAL DYNAMICS STRESS TEST (1,000,000 ENTITIES / 5,000,000 EDGES)
+===========================================================================
+[1M-Entity / 5M-Edge FAITHFUL DYNAMICS (N*K=100,000,000 -> N_Z_enc=9,477,242)]
+  enc_Z=0.12s | C_layer(real 5-step ERZ + return hop)=0.19s | faithful_WTA_query(500)=5.8ms
+  VRAM_cur=375.3MB | VRAM_peak=1065.6MB / 6144MB | rules=3 | held-out Hits@1=96.0% Cov=100.0%
+
+ALL SCALABLE FAITHFUL DYNAMICS TESTS PASSED!

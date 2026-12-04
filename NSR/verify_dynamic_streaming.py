@@ -42,6 +42,9 @@ CONFIGS = {
     "KINSHIP": dict(T_thresh=0.33, W_RR_sigmoid_k=3.5, C_min_support=2, C_rule_threshold=0.1),
     "WN18RR": dict(T_thresh=0.12, W_RR_sigmoid_k=0.90, C_min_support=2, C_rule_threshold=0.1,
                    erz_arena_cap=1024, erz_batch_size=4096),
+    # relation-rich graph (K = 474): only run with ``--with-fb15k237`` (dense reference counts: 426 MB)
+    "FB15K-237": dict(T_thresh=0.65, W_RR_sigmoid_k=0.185, C_min_support=2, C_rule_threshold=0.1,
+                      C_dense_memory_limit_bytes=1, erz_arena_cap=2048, erz_batch_size=2048),
 }
 
 
@@ -294,6 +297,8 @@ def main() -> None:
     part_a()
     for name in ("NATIONS", "KINSHIP", "WN18RR"):
         part_b(name)
+    if "--with-fb15k237" in sys.argv[1:]:
+        part_b("FB15K-237")
     part_c()
     print("\nALL DYNAMIC STREAMING TESTS PASSED!", flush=True)
 
