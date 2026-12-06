@@ -26,6 +26,24 @@
   scores = model.query(h, r, use_C_layer=True, agg_mode="add")
   ```
 
+### `NSR_Dynamic_Episodic.py`
+- **作用**：在忠实神经动力学版 `NSR_Dynamic.py` 基础上的类脑突破——引入海马体**时间细胞（Time Cells）**、**情景绑定层（Episodic Binding Layer `B`）**与**快学慢整合睡眠重放（CLS Sleep Replay Consolidation）**，突破静态干净三元组知识图谱的局限。
+- **内容**：
+  - 将静态单突触 `Z <-> Z` 推广为 6 步同步 `E - R - Z - B - T` 神经动力学；在干净静态三元组图上与 `NSR_Dynamic.py` 数值严格等价（误差 `0.00e+00`）。
+  - **时间细胞（`TimeCellPopulation`）**：连续高斯/对数压缩时间感受野 + 无时序稳态细胞 + 非对称前后时序投射 `W_TT_before`；支持区间/时刻查询（`at` / `before` / `after` / `latest`）、`query_time()` 群体向量时间解码，以及 `OVERLAP` / `BEFORE` / `AFTER` 三相时序组合规则 `W_comp_temporal`。
+  - **情景绑定（`Episode` / 层 `B`）**：支持超关系限定符（`encode_hyper_relational_facts`、`query_qualifier`、跨跳限定符一致组合推理）与 n-ary 事件级知识（`encode_events`、`query_event` 部分线索模式补全）。
+  - **快学慢整合（`sleep_replay_consolidate`）**：海马体单次快学 + 睡眠期优先重放 + 带新皮层惯性（`cls_rule_inertia`）的慢速规则沉淀 + 留一法预测编码稳态缩放，在无标签随机噪声下自动分离真实事实与噪声边并恢复多跳推理精度。
+- **验证脚本**：`verify_dynamic_episodic.py`（6 套件端到端对比与真实 `KINSHIP_1990` 噪声对拍），结果输出至 `Results/verify_dynamic_episodic.json`。
+- **使用**：
+  ```python
+  from NSR_Dynamic_Episodic import NSREpisodicConfig, NSRDynamicEpisodic
+  cfg = NSREpisodicConfig(num_time_cells=32, cls_replay_cycles=3)
+  model = NSRDynamicEpisodic(N, M, cfg)
+  model.encode_temporal_facts(facts)          # 或 encode_hyper_relational_facts / encode_events
+  model.sleep_replay_consolidate()            # 快学慢整合（或 learn_WRR_hebbian + learn_C_layer）
+  scores = model.query(h, r, time=2022.0, qualifiers={q: v}, use_C_layer=True)
+  ```
+
 ### `NSR_Simplified.py`
 - **作用**：效果与 `NSR_Fake_C_Dynamic_V2.py` 等价的快速实现。
 - **内容**：保留 V2 的 C 层规则学习/推理逻辑，但把 ERZ 动力学替换为等价的邻接表查询。
@@ -203,3 +221,4 @@
 | 2026-07-26 | 新增 `Interpretability/` 单事实学习更新审计：比较 NSR 与 NeuralLP 的 Rule-update locality 和 Update participation ratio，在 NATIONS / KINSHIP 各评估 30 个事实，并提供脚本、交互式 notebook、原始 JSON 与 reviewer-ready 英文报告。 |
 | 2026-07-26 | 重构 `Interpretability/Interpre_Results.md`：英文部分专门回应 reviewer 的量化可解释性问题，中文部分记录实验设置与 small audit case；Markdown 数学公式统一使用 `$` / `$$`。 |
 | 2026-07-26 | 精简 `Interpretability/Interpre_Results.md` 的 reviewer-facing Part I，仅保留扩展 rebuttal、指标直观含义和主结果表；将指标公式及完整解释移入中文 Part II。 |
+| 2026-12-07 | 新增 `NSR_Dynamic_Episodic.py` 与 `verify_dynamic_episodic.py`（分支 `feat/episodic-time-cells`）：在忠实动力学 `NSR_Dynamic.py` 上引入海马体时间细胞（Time Cells）、情景绑定层（Episodic Binding `B`）、三相时序 C 层（`OVERLAP`/`BEFORE`/`AFTER`）及快学慢整合睡眠重放（CLS Sleep Replay），打通静态、时序、超关系、事件级（n-ary）与带噪声真实世界知识推理，同时在静态干净图上与 `NSR_Dynamic.py` 保持 `0.00e+00` 严格等价。 |
