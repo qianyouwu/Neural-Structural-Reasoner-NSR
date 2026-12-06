@@ -667,17 +667,26 @@ class NSRDynamicERZC:
         return tot
 
     @torch.no_grad()
-    def _run_erz_hub_compacted_batch_gpu(
-        self, pairs: Sequence[Tuple[int, int]], *, T: int, use_WRR: bool
-    ) -> List[Dict[int, float]]:
-        """Batched exact T-step ERZ over compacted Z-neurons for extreme-degree hubs."""
-        if not pairs:
-            return []
-        cfg = self.cfg
+    def _run_erz_hub_compacted_records_gpu(
+        self,
+        q_h_all: torch.Tensor,
+        q_r_all: torch.Tensor,
+        *,
+        T: int,
+        use_WRR: bool,
+        min_val: float = 0.0,
+        min_inclusive: bool = False,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Batched exact T-step ERZ over compacted Z-neurons returning GPU (b, e, v) records."""
         dev = self.device
+        empty_i32 = torch.zeros(0, dtype=torch.int32, device=dev)
+        empty_f32 = torch.zeros(0, dtype=torch.float32, device=dev)
+        n_tot = int(q_h_all.numel())
         N_Z = self.N_Z_enc
-        if N_Z == 0:
-            return [{} for _ in pairs]
+        if n_tot == 0 or N_Z == 0:
+            return empty_i32, empty_i32, empty_f32
+
+        cfg = self.cfg
         self._ensure_wrr_gpu()
         W_ZZ_csr = self._get_wzz_torch_csr()
 
@@ -687,16 +696,25 @@ class NSRDynamicERZC:
         eta_E = float(cfg.eta_E)
         inh_v = float(cfg.inhibit_value)
         hold_lim = max(1, int(cfg.i_e_delay))
+        i_e_delay = int(cfg.i_e_delay)
+        inhibit_from = int(cfg.inhibit_R_from)
+        do_wrr = bool(use_WRR and cfg.use_rr_recurrence)
+
+        z_ent_l = self._d_z_entity.to(torch.long)
+        z_rel_l = self._d_z_rel.to(torch.long)
+        empty_idx = torch.zeros(0, dtype=torch.long, device=dev)
 
         # Choose batch size so (N_Z, B) float32 stays <= 160 MB VRAM!
         hub_bs = max(1, min(64, int((160 * 1024 * 1024) // max(1, N_Z * 4 * 3))))
-        results: List[Dict[int, float]] = []
+        parts_b: List[torch.Tensor] = []
+        parts_e: List[torch.Tensor] = []
+        parts_v: List[torch.Tensor] = []
 
-        for s in range(0, len(pairs), hub_bs):
-            chunk = pairs[s : s + hub_bs]
-            B = len(chunk)
-            hs_t = torch.tensor([p[0] for p in chunk], dtype=torch.long, device=dev)
-            rs_t = torch.tensor([p[1] for p in chunk], dtype=torch.long, device=dev)
+        for s in range(0, n_tot, hub_bs):
+            e_end = min(n_tot, s + hub_bs)
+            B = e_end - s
+            hs_t = q_h_all[s:e_end].to(torch.long)
+            rs_t = q_r_all[s:e_end].to(torch.long)
             b_idx = torch.arange(B, dtype=torch.long, device=dev)
 
             I_E = torch.zeros((self.N, B), dtype=torch.float32, device=dev)
@@ -704,55 +722,138 @@ class NSRDynamicERZC:
             I_E[hs_t, b_idx] = 1.0
             I_R[rs_t, b_idx] = 1.0
 
-            X_E = torch.zeros((self.N, B), dtype=torch.float32, device=dev)
-            X_R = torch.zeros((self.K, B), dtype=torch.float32, device=dev)
-            X_Z = torch.zeros((N_Z, B), dtype=torch.float32, device=dev)
-            zero_E = torch.zeros((self.N, B), dtype=torch.float32, device=dev)
-            zero_R = torch.zeros((self.K, B), dtype=torch.float32, device=dev)
-
-            z_ent_l = self._d_z_entity.to(torch.long)
-            z_rel_l = self._d_z_rel.to(torch.long)
+            X_E: Optional[torch.Tensor] = None
+            X_R: Optional[torch.Tensor] = None
+            X_Z: Optional[torch.Tensor] = None
+            nz_z = empty_idx
+            xe_nz = False
+            xr_nz = False
 
             for step in range(1, int(T) + 1):
-                if (cfg.hold_R_until_e_delay and step <= hold_lim) or step == 1:
-                    inp_R = I_R
+                xz_nz = nz_z.numel() > 0
+
+                # (1) Z(t+1) = gated_relu(zz_drive + ez_drive + rz_drive, eta_Z) [dead on final step]
+                if step < int(T):
+                    if (not xz_nz) and (not xe_nz) and ((not xr_nz) or eta_Z >= 1.0) and eta_Z >= 0.0:
+                        X_Z_new = None
+                        nz_z_next = empty_idx
+                    else:
+                        acc: Optional[torch.Tensor] = None
+                        if xz_nz:
+                            assert X_Z is not None
+                            zz_base = torch.sparse.mm(W_ZZ_csr, X_Z)
+                            acc = zz_base + b_bias * (zz_base > 0.0).to(torch.float32)
+                        if xe_nz:
+                            assert X_E is not None
+                            ez = X_E[z_ent_l]
+                            acc = ez if acc is None else (acc + ez)
+                        if xr_nz:
+                            assert X_R is not None
+                            xr_gated = X_R * (X_R >= t_th).to(torch.float32)
+                            rz = self._d_z_wr_val[:, None] * xr_gated[z_rel_l]
+                            acc = rz if acc is None else (acc + rz)
+                        if acc is None:
+                            v0 = max(0.0, min(1.0, -eta_Z))
+                            if v0 > 0.0:
+                                X_Z_new = torch.full((N_Z, B), v0, dtype=torch.float32, device=dev)
+                                nz_z_next = torch.arange(N_Z, dtype=torch.long, device=dev)
+                            else:
+                                X_Z_new = None
+                                nz_z_next = empty_idx
+                        else:
+                            X_Z_new = torch.clamp(acc - eta_Z, 0.0, 1.0)
+                            nz_z_next = torch.nonzero((X_Z_new > 0.0).any(dim=1), as_tuple=False).squeeze(1)
+                            if nz_z_next.numel() == 0:
+                                X_Z_new = None
                 else:
-                    inp_R = zero_R
-                if step >= int(cfg.inhibit_R_from):
-                    inp_R = inp_R - inh_v
-                inp_E = I_E if step == int(cfg.i_e_delay) else zero_E
+                    X_Z_new = None
+                    nz_z_next = empty_idx
 
-                zz_base = torch.sparse.mm(W_ZZ_csr, X_Z)
-                zz_drive = zz_base + b_bias * (zz_base > 0.0).to(torch.float32)
-                ez_drive = X_E[z_ent_l]
-                xr_gated = X_R * (X_R >= t_th).to(torch.float32)
-                rz_drive = self._d_z_wr_val[:, None] * xr_gated[z_rel_l]
-                X_Z_new = torch.clamp(zz_drive + ez_drive + rz_drive - eta_Z, 0.0, 1.0)
-
-                readout = torch.zeros((self.N, B), dtype=torch.float32, device=dev)
-                nz_z = torch.nonzero((X_Z > 0.0).any(dim=1), as_tuple=False).squeeze(1)
-                if nz_z.numel() > 0:
+                # (2) E(t+1) = clip(gated_relu(max_r X_Z(t)[e, r], eta_E) + inp_E, 0, 1)
+                give_e = (step == i_e_delay)
+                if not xz_nz:
+                    if give_e:
+                        X_E_new = I_E
+                        xe_nz_next = True
+                    else:
+                        X_E_new = None
+                        xe_nz_next = False
+                else:
+                    assert X_Z is not None
+                    readout = torch.zeros((self.N, B), dtype=torch.float32, device=dev)
                     idx_exp = z_ent_l[nz_z][:, None].expand(-1, B)
                     readout.scatter_reduce_(0, idx_exp, X_Z[nz_z], reduce="amax", include_self=True)
-                X_E_new = torch.clamp(torch.clamp(readout - eta_E, 0.0, 1.0) + inp_E, 0.0, 1.0)
+                    X_E_new = torch.clamp(readout - eta_E, 0.0, 1.0)
+                    if give_e:
+                        X_E_new = torch.clamp(X_E_new + I_E, 0.0, 1.0)
+                    xe_nz_next = True
 
-                rr_drive = (self._d_W_RR @ X_R) if (use_WRR and cfg.use_rr_recurrence) else zero_R
-                X_R_new = torch.clamp(rr_drive + inp_R, 0.0, 1.0)
+                # (3) R(t+1) = clip((W_RR @ X_R(t) if do_wrr else 0) + inp_R, 0, 1) [dead on final step]
+                if step < int(T):
+                    give_r = (cfg.hold_R_until_e_delay and step <= hold_lim) or (step == 1)
+                    inhibit = step >= inhibit_from
+                    if (not xr_nz) and inhibit and ((1.0 if give_r else 0.0) <= inh_v):
+                        X_R_new = None
+                        xr_nz_next = False
+                    elif (not xr_nz) and (not give_r):
+                        X_R_new = None
+                        xr_nz_next = False
+                    else:
+                        if xr_nz and do_wrr:
+                            assert X_R is not None
+                            r_acc = self._d_W_RR @ X_R
+                            if give_r:
+                                r_acc = r_acc + I_R
+                        elif give_r:
+                            r_acc = I_R
+                        else:
+                            r_acc = torch.zeros((self.K, B), dtype=torch.float32, device=dev)
+                        if inhibit:
+                            r_acc = r_acc - inh_v
+                        X_R_new = torch.clamp(r_acc, 0.0, 1.0)
+                        xr_nz_next = bool((X_R_new > 0.0).any().item())
+                        if not xr_nz_next:
+                            X_R_new = None
+                else:
+                    X_R_new = None
+                    xr_nz_next = False
 
                 X_E, X_R, X_Z = X_E_new, X_R_new, X_Z_new
+                nz_z, xe_nz, xr_nz = nz_z_next, xe_nz_next, xr_nz_next
 
-            nz = torch.nonzero(X_E > 0.0, as_tuple=False)  # (P, 2) -> [ent, bi]
-            chunk_dicts: List[Dict[int, float]] = [{} for _ in range(B)]
-            if nz.numel() > 0:
-                e_col = nz[:, 0].cpu().tolist()
-                b_col = nz[:, 1].cpu().tolist()
-                v_col = X_E[nz[:, 0], nz[:, 1]].cpu().tolist()
-                for e_id, bi, sc in zip(e_col, b_col, v_col):
-                    if e_id != chunk[bi][0]:
-                        chunk_dicts[bi][e_id] = sc
-            results.extend(chunk_dicts)
+            if X_E is not None:
+                cond = (X_E >= min_val) if min_inclusive else (X_E > min_val)
+                nz = torch.nonzero(cond, as_tuple=False)  # (P, 2) -> [ent, bi]
+                if nz.numel() > 0:
+                    e_col = nz[:, 0]
+                    b_col = nz[:, 1]
+                    keep = e_col != hs_t[b_col]
+                    if bool(keep.any().item()):
+                        e_k = e_col[keep]
+                        b_k = b_col[keep]
+                        v_k = X_E[e_k, b_k]
+                        parts_b.append((b_k + s).to(torch.int32))
+                        parts_e.append(e_k.to(torch.int32))
+                        parts_v.append(v_k)
 
-        return results
+        if not parts_b:
+            return empty_i32, empty_i32, empty_f32
+        if len(parts_b) == 1:
+            return parts_b[0], parts_e[0], parts_v[0]
+        return torch.cat(parts_b), torch.cat(parts_e), torch.cat(parts_v)
+
+    @torch.no_grad()
+    def _run_erz_hub_compacted_batch_gpu(
+        self, pairs: Sequence[Tuple[int, int]], *, T: int, use_WRR: bool
+    ) -> List[Dict[int, float]]:
+        """Batched exact T-step ERZ over compacted Z-neurons for extreme-degree hubs."""
+        if not pairs:
+            return []
+        dev = self.device
+        q_h = torch.tensor([p[0] for p in pairs], dtype=torch.int32, device=dev)
+        q_r = torch.tensor([p[1] for p in pairs], dtype=torch.int32, device=dev)
+        hb, he, hv = self._run_erz_hub_compacted_records_gpu(q_h, q_r, T=T, use_WRR=use_WRR)
+        return _records_to_dicts(hb, he, hv, len(pairs))
 
     @torch.no_grad()
     def _run_erz_hub_compacted_gpu(
@@ -1161,22 +1262,14 @@ class NSRDynamicERZC:
         if extra_hubs:
             hub_idx = torch.cat([hub_idx, *extra_hubs]) if hub_idx.numel() > 0 else torch.cat(extra_hubs)
         if hub_idx.numel() > 0:
-            hh = q_h_all[hub_idx].cpu().tolist()
-            hr = q_r_all[hub_idx].cpu().tolist()
-            hub_res = self._run_erz_hub_compacted_batch_gpu(list(zip(hh, hr)), T=T, use_WRR=use_WRR)
-            h_orig = hub_idx.cpu().tolist()
-            hb_l: List[int] = []
-            he_l: List[int] = []
-            hv_l: List[float] = []
-            for orig_i, sc_dict in zip(h_orig, hub_res):
-                if sc_dict:
-                    hb_l.extend([orig_i] * len(sc_dict))
-                    he_l.extend(sc_dict.keys())
-                    hv_l.extend(sc_dict.values())
-            if hb_l:
-                parts_b.append(torch.tensor(hb_l, dtype=torch.int32, device=dev))
-                parts_e.append(torch.tensor(he_l, dtype=torch.int32, device=dev))
-                parts_v.append(torch.tensor(hv_l, dtype=torch.float32, device=dev))
+            hb, he, hv = self._run_erz_hub_compacted_records_gpu(
+                q_h_all[hub_idx], q_r_all[hub_idx], T=T, use_WRR=use_WRR,
+                min_val=0.0, min_inclusive=False,
+            )
+            if hb.numel() > 0:
+                parts_b.append(hub_idx[hb].to(torch.int32))
+                parts_e.append(he)
+                parts_v.append(hv)
 
         if not parts_b:
             return empty_i32, empty_i32, empty_f32
@@ -1639,26 +1732,14 @@ class NSRDynamicERZC:
             hub_idx = torch.cat([hub_idx, bad_tiny_idx, bad_small_idx, bad_mid_idx])
         n_hub = int(hub_idx.numel())
         if n_hub > 0:
-            hub_h = self._d_z_entity[hub_idx].cpu().tolist()
-            hub_r = self._d_z_rel[hub_idx].cpu().tolist()
-            hub_dicts = self._run_erz_hub_compacted_batch_gpu(
-                [(int(h_i), int(r_i)) for h_i, r_i in zip(hub_h, hub_r)], T=steps, use_WRR=False
+            hub_qh = self._d_z_entity[hub_idx]
+            hub_qr = self._d_z_rel[hub_idx]
+            hb, he, _hv = self._run_erz_hub_compacted_records_gpu(
+                hub_qh, hub_qr, T=steps, use_WRR=False,
+                min_val=act_thresh, min_inclusive=True,
             )
-            hu: List[np.ndarray] = []
-            hr: List[np.ndarray] = []
-            hv: List[np.ndarray] = []
-            for (h_i, r_i), sc_dict in zip(zip(hub_h, hub_r), hub_dicts):
-                ts = [t for t, sc in sc_dict.items() if sc >= act_thresh]
-                if ts:
-                    hu.append(np.full(len(ts), h_i, dtype=np.int32))
-                    hr.append(np.full(len(ts), r_i, dtype=np.int32))
-                    hv.append(np.asarray(ts, dtype=np.int32))
-            if hu:
-                parts.append((
-                    torch.from_numpy(np.concatenate(hu)).to(dev),
-                    torch.from_numpy(np.concatenate(hr)).to(dev),
-                    torch.from_numpy(np.concatenate(hv)).to(dev),
-                ))
+            if hb.numel() > 0:
+                parts.append((hub_qh[hb], hub_qr[hb], he))
 
         if parts:
             erz_u = torch.cat([p[0] for p in parts])
