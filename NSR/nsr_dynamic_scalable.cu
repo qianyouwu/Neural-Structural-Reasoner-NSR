@@ -58,6 +58,32 @@ __device__ __forceinline__ void atomicMaxNonNegFloat(float* addr, float val) {
     }
 }
 
+__device__ __forceinline__ float ht_lookup_f(
+    const int32_t* keys, const float* vals, uint32_t mask, int32_t key
+) {
+    uint32_t slot = hash_i32(key, mask);
+    for (uint32_t p = 0; p < 128; ++p) {
+        int32_t k = keys[slot];
+        if (k == key) return vals[slot];
+        if (k == -1) return 0.0f;
+        slot = (slot + 1u) & mask;
+    }
+    return 0.0f;
+}
+
+__device__ __forceinline__ float sm_ht_lookup_f(
+    const int32_t* keys, const float* vals, uint32_t mask, int32_t key
+) {
+    uint32_t slot = hash_i32(key, mask);
+    for (uint32_t p = 0; p <= mask; ++p) {
+        int32_t k = keys[slot];
+        if (k == key) return vals[slot];
+        if (k == -1) return 0.0f;
+        slot = (slot + 1u) & mask;
+    }
+    return 0.0f;
+}
+
 // Insert/add into open-addressing hash table.
 // Returns false when no slot could be found (table saturated): the caller MUST
 // flag the query so it is recomputed by the exact dense fallback instead of
@@ -118,8 +144,9 @@ __global__ void erz_faithful_sparse_batch_kernel(
     // Queries
     const int32_t* __restrict__ q_h,
     const int32_t* __restrict__ q_r,
-    // Learned W_RR (K x K, row-major float32)
-    const float* __restrict__ W_RR,
+    // Learned W_RR^T (K x K, row-major float32: row c holds column c of W_RR for coalesced loads)
+    const float* __restrict__ W_RR_T,
+    float w_rr_max_row_sum,
     // Compacted Z-population metadata (N_Z_enc <= 2*|T| encoded Z-cells):
     //   z_entity[z] in [0, N), z_rel[z] in [0, K), z_wr_val[z] = W_ZR[r, z]
     //   ent_z_indptr[N+1]: sorted by z_rel within each entity e!
@@ -181,6 +208,11 @@ __global__ void erz_faithful_sparse_batch_kernel(
     for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
         xr[r] = 0.0f;
     }
+    __shared__ int32_t s_nz_c[256];
+    __shared__ float   s_nz_v[256];
+    __shared__ int32_t s_nz_cnt;
+    __shared__ int32_t s_xr_any_nz;
+    if (threadIdx.x == 0) s_xr_any_nz = 0;
     __syncthreads();
 
     // Literal step loop: step = 1 .. T
@@ -225,7 +257,7 @@ __global__ void erz_faithful_sparse_batch_kernel(
             }
             __syncthreads();
 
-            // 1c) Add ez_drive + rz_drive for active entities in X_E(t)
+            // 1c) Add ez_drive + rz_drive for cells already reached through W_ZZ
             for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
                 const int32_t z_id = xz_nk[i];
                 if (z_id >= 0) {
@@ -233,6 +265,10 @@ __global__ void erz_faithful_sparse_batch_kernel(
                     const float r_act = xr[rz];
                     if (r_act >= T_thresh && r_act > 0.0f) {
                         xz_nv[i] += z_wr_val[z_id] * r_act;
+                    }
+                    const float e_act = ht_lookup_f(xe_k, xe_v, mask, z_entity[z_id]);
+                    if (e_act > 0.0f) {
+                        xz_nv[i] += e_act;
                     }
                 }
             }
@@ -255,11 +291,10 @@ __global__ void erz_faithful_sparse_batch_kernel(
                                 for (uint32_t p = 0; p < 128; ++p) {
                                     int32_t prev = atomicCAS(&xz_nk[slot], -1, z_id);
                                     if (prev == -1) {
-                                        atomicAdd(&xz_nv[slot], e_act + rz_d);
+                                        xz_nv[slot] = e_act + rz_d;
                                         placed = true;
                                         break;
                                     } else if (prev == z_id) {
-                                        atomicAdd(&xz_nv[slot], e_act);
                                         placed = true;
                                         break;
                                     }
@@ -319,24 +354,72 @@ __global__ void erz_faithful_sparse_batch_kernel(
 
         // ------------------------------------------------------------
         // (3) R(t+1) = clip((W_RR @ X_R(t) if use_WRR else 0) + inp_R, 0, 1)
+        //     Uses active-sparse coalesced W_RR_T loads + exact inhibition fast-skip!
         // ------------------------------------------------------------
         if (step < T) {
             const int32_t hold_limit = (i_e_delay > 1) ? i_e_delay : 1;
             const bool give_r_in = (hold_R_until_e_delay && step <= hold_limit) || (step == 1);
             const bool inhibit = (step >= inhibit_R_from);
+            const float max_possible = (use_WRR && s_xr_any_nz ? w_rr_max_row_sum : 0.0f) + (give_r_in ? 1.0f : 0.0f);
 
-            for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
-                float drive = 0.0f;
-                if (use_WRR) {
-                    const float* w_row = W_RR + (size_t)r * (size_t)K;
-                    for (int32_t c = 0; c < K; ++c) {
-                        const float xc = xr[c];
-                        if (xc != 0.0f) drive += w_row[c] * xc;
-                    }
+            if (inhibit && max_possible <= inhibit_value) {
+                for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                    xr_n[r] = 0.0f;
                 }
-                if (give_r_in && r == r_q) drive += 1.0f;
-                if (inhibit) drive -= inhibit_value;
-                xr_n[r] = clip01_f(drive);
+                if (threadIdx.x == 0) s_xr_any_nz = 0;
+            } else if (!use_WRR || !s_xr_any_nz) {
+                int32_t local_nz = 0;
+                for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                    float drive = (give_r_in && r == r_q) ? 1.0f : 0.0f;
+                    if (inhibit) drive -= inhibit_value;
+                    float v = clip01_f(drive);
+                    xr_n[r] = v;
+                    if (v != 0.0f) local_nz = 1;
+                }
+                if (threadIdx.x == 0) s_xr_any_nz = 0;
+                __syncthreads();
+                if (local_nz) atomicExch(&s_xr_any_nz, 1);
+            } else {
+                // Initialize xr_n with external drive - inhibition
+                for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                    float drive = (give_r_in && r == r_q) ? 1.0f : 0.0f;
+                    if (inhibit) drive -= inhibit_value;
+                    xr_n[r] = drive;
+                }
+                __syncthreads();
+                // Accumulate sum_{c: xr[c]!=0} W_RR_T[c, r] * xr[c] in tiles of 256 (coalesced!)
+                for (int32_t c_base = 0; c_base < K; c_base += 256) {
+                    if (threadIdx.x == 0) s_nz_cnt = 0;
+                    __syncthreads();
+                    int32_t c = c_base + threadIdx.x;
+                    if (c < K) {
+                        float xc = xr[c];
+                        if (xc != 0.0f) {
+                            int32_t pos = atomicAdd(&s_nz_cnt, 1);
+                            s_nz_c[pos] = c;
+                            s_nz_v[pos] = xc;
+                        }
+                    }
+                    __syncthreads();
+                    int32_t n_act = s_nz_cnt;
+                    for (int32_t k = 0; k < n_act; ++k) {
+                        const float* col_ptr = W_RR_T + (size_t)s_nz_c[k] * (size_t)K;
+                        const float xc = s_nz_v[k];
+                        for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                            xr_n[r] += col_ptr[r] * xc;
+                        }
+                    }
+                    __syncthreads();
+                }
+                if (threadIdx.x == 0) s_xr_any_nz = 0;
+                __syncthreads();
+                int32_t local_nz = 0;
+                for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                    float v = clip01_f(xr_n[r]);
+                    xr_n[r] = v;
+                    if (v != 0.0f) local_nz = 1;
+                }
+                if (local_nz) atomicExch(&s_xr_any_nz, 1);
             }
         }
         __syncthreads();
@@ -400,7 +483,8 @@ extern "C" int launch_erz_faithful_sparse_batch(
     int32_t use_WRR,
     const int32_t* d_q_h,
     const int32_t* d_q_r,
-    const float* d_W_RR,
+    const float* d_W_RR_T,
+    float w_rr_max_row_sum,
     const int32_t* d_z_entity,
     const int32_t* d_z_rel,
     const float* d_z_wr_val,
@@ -432,7 +516,7 @@ extern "C" int launch_erz_faithful_sparse_batch(
         B, K, T, arena_cap,
         eta_Z, eta_E, T_thresh, b_bias,
         i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value, use_WRR,
-        d_q_h, d_q_r, d_W_RR,
+        d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum,
         d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
         d_wzz_indptr, d_wzz_cols, d_wzz_vals,
         d_xe_keys, d_xe_vals, d_xe_next_keys, d_xe_next_vals,
@@ -452,11 +536,23 @@ extern "C" int launch_erz_faithful_sparse_batch(
 //      1) I_E[t]=1, I_R[M:K]=1 -> X_Z_tail[z] = gated_relu(1 + W_ZR[r,z]*sigma_gate(1, T_thresh), eta_Z)
 //      2) zz_base = W_ZZ @ X_Z_tail; X_Z_return = gated_relu(zz_base + b_bias*(zz_base>0), eta_Z)
 //      3) X_R_read[h, r] = sigma_gate(clip(W_ZR[r, z_hr] * X_Z_return[z_hr], 0, 1), C_act_thresh)
-//    Runs across ALL encoded inverse Z-cells in parallel on GPU and emits all
-//    (h, r_k, t) return-hop activations (ZERO dense N x N x K allocation!).
+//    Edge-parallel across all W_ZZ edges (load-balanced on 370k-degree hubs!)
+//    with warp-level row lookup + warp-aggregated atomic compaction (0 extra VRAM).
 // ============================================================================
+__device__ __forceinline__ int32_t find_row_for_edge(
+    const int32_t* __restrict__ indptr, int32_t lo, int32_t hi, int32_t p
+) {
+    while (lo + 1 < hi) {
+        int32_t mid = lo + ((hi - lo) >> 1);
+        if (indptr[mid] <= p) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
 __global__ void return_hop_faithful_sparse_kernel(
     int32_t N_Z_enc,
+    int32_t nnz_wzz,
     int32_t M,
     float eta_Z,
     float T_thresh,
@@ -468,52 +564,80 @@ __global__ void return_hop_faithful_sparse_kernel(
     const int32_t* __restrict__ wzz_indptr,
     const int32_t* __restrict__ wzz_cols,
     const float* __restrict__ wzz_vals,
-    // Output COO buffer of size >= nnz(W_ZZ)/2 (exact number of active return triples)
     int32_t* __restrict__ out_count,
     int32_t* __restrict__ out_h,
     int32_t* __restrict__ out_rk,
     int32_t* __restrict__ out_t,
     float* __restrict__ out_act
 ) {
-    const int32_t z_tail = blockIdx.x * blockDim.x + threadIdx.x;
-    if (z_tail >= N_Z_enc) return;
+    const int32_t lane = threadIdx.x & 31;
+    const int32_t warp_id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const int32_t p_base = warp_id << 5;
+    if (p_base >= nnz_wzz) return;
 
-    // Only inverse relation Z-cells (r >= M) are driven by I_R[M:K] = 1.0
-    const int32_t r_inv = z_rel[z_tail];
-    if (r_inv < M) return;
+    const int32_t p = p_base + lane;
+    const int32_t last_lane = ((nnz_wzz - p_base) >= 32) ? 31 : (nnz_wzz - p_base - 1);
+    const int32_t p_last = p_base + last_lane;
 
-    const float r_in = (1.0f >= T_thresh) ? 1.0f : 0.0f;
-    const float x_z_tail = gated_relu_f(1.0f + z_wr_val[z_tail] * r_in, eta_Z);
-    if (x_z_tail <= 0.0f) return;
+    // Warp-cooperative row lookup: 2 binary searches per warp -> 0 per-lane search on hubs!
+    int32_t z0 = 0, z1 = 0;
+    if (lane == 0) z0 = find_row_for_edge(wzz_indptr, 0, N_Z_enc, p_base);
+    if (lane == last_lane) z1 = find_row_for_edge(wzz_indptr, 0, N_Z_enc, p_last);
+    z0 = __shfl_sync(0xFFFFFFFFu, z0, 0);
+    z1 = __shfl_sync(0xFFFFFFFFu, z1, last_lane);
 
-    const int32_t t = z_entity[z_tail];
-    const int32_t zb = wzz_indptr[z_tail];
-    const int32_t ze = wzz_indptr[z_tail + 1];
+    bool emit = false;
+    int32_t h = 0, rk = 0, t = 0;
+    float x_r_read = 0.0f;
 
-    for (int32_t p = zb; p < ze; ++p) {
-        const int32_t z_ret = wzz_cols[p];
-        const float zz_base = wzz_vals[p] * x_z_tail;
-        const float zz_drive = zz_base + ((zz_base > 0.0f) ? b_bias : 0.0f);
-        const float x_z_ret = gated_relu_f(zz_drive, eta_Z);
-        if (x_z_ret <= 0.0f) continue;
-
-        const float x_r_read = clip01_f(z_wr_val[z_ret] * x_z_ret);
-        if (x_r_read >= C_act_thresh && x_r_read > 0.0f) {
-            const int32_t h = z_entity[z_ret];
-            const int32_t rk = z_rel[z_ret];
-            if (h != t && rk < M) {
-                int32_t pos = atomicAdd(out_count, 1);
-                out_h[pos] = h;
-                out_rk[pos] = rk;
-                out_t[pos] = t;
-                out_act[pos] = x_r_read;
+    if (p < nnz_wzz) {
+        const int32_t z_tail = (z0 == z1) ? z0 : find_row_for_edge(wzz_indptr, z0, z1 + 1, p);
+        const int32_t r_inv = z_rel[z_tail];
+        if (r_inv >= M) {
+            const float r_in = (1.0f >= T_thresh) ? 1.0f : 0.0f;
+            const float x_z_tail = gated_relu_f(1.0f + z_wr_val[z_tail] * r_in, eta_Z);
+            if (x_z_tail > 0.0f) {
+                const int32_t z_ret = wzz_cols[p];
+                const float zz_base = wzz_vals[p] * x_z_tail;
+                const float zz_drive = zz_base + ((zz_base > 0.0f) ? b_bias : 0.0f);
+                const float x_z_ret = gated_relu_f(zz_drive, eta_Z);
+                if (x_z_ret > 0.0f) {
+                    x_r_read = clip01_f(z_wr_val[z_ret] * x_z_ret);
+                    if (x_r_read >= C_act_thresh && x_r_read > 0.0f) {
+                        t = z_entity[z_tail];
+                        h = z_entity[z_ret];
+                        rk = z_rel[z_ret];
+                        if (h != t && rk < M) {
+                            emit = true;
+                        }
+                    }
+                }
             }
         }
+    }
+
+    // Warp-aggregated output compaction (at most 1 global atomicAdd per 32 edges!)
+    const uint32_t mask = __ballot_sync(0xFFFFFFFFu, emit);
+    if (mask == 0u) return;
+    const int32_t leader = __ffs(mask) - 1;
+    int32_t base_pos = 0;
+    if (lane == leader) {
+        base_pos = atomicAdd(out_count, __popc(mask));
+    }
+    base_pos = __shfl_sync(0xFFFFFFFFu, base_pos, leader);
+    if (emit) {
+        const uint32_t lower_mask = (lane == 0) ? 0u : ((1u << lane) - 1u);
+        const int32_t pos = base_pos + __popc(mask & lower_mask);
+        out_h[pos] = h;
+        out_rk[pos] = rk;
+        out_t[pos] = t;
+        out_act[pos] = x_r_read;
     }
 }
 
 extern "C" int launch_return_hop_faithful_sparse(
     int32_t N_Z_enc,
+    int32_t nnz_wzz,
     int32_t M,
     float eta_Z,
     float T_thresh,
@@ -531,11 +655,11 @@ extern "C" int launch_return_hop_faithful_sparse(
     int32_t* d_out_t,
     float* d_out_act
 ) {
-    if (N_Z_enc <= 0) return 0;
+    if (N_Z_enc <= 0 || nnz_wzz <= 0) return 0;
     const int threads = 256;
-    const int blocks = (N_Z_enc + threads - 1) / threads;
+    const int blocks = (nnz_wzz + threads - 1) / threads;
     return_hop_faithful_sparse_kernel<<<blocks, threads>>>(
-        N_Z_enc, M, eta_Z, T_thresh, b_bias, C_act_thresh,
+        N_Z_enc, nnz_wzz, M, eta_Z, T_thresh, b_bias, C_act_thresh,
         d_z_entity, d_z_rel, d_z_wr_val,
         d_wzz_indptr, d_wzz_cols, d_wzz_vals,
         d_out_count, d_out_h, d_out_rk, d_out_t, d_out_act
@@ -605,7 +729,8 @@ __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
     float inhibit_value,
     const int32_t* __restrict__ q_h,
     const int32_t* __restrict__ q_r,
-    const float* __restrict__ W_RR,
+    const float* __restrict__ W_RR_T,
+    float w_rr_max_row_sum,
     float* __restrict__ g_xr,        // B * K, only touched when USE_WRR
     float* __restrict__ g_xr_next,   // B * K, only touched when USE_WRR
     const int32_t* __restrict__ z_entity,
@@ -665,6 +790,7 @@ __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
     // USE_WRR == 0: the R population never feeds back on itself, so
     // X_R(t) = clip(inp_R(t)) is non-zero only at r_q (all other rows are exactly 0).
     float r_q_act = 0.0f;
+    bool xr_all_zero = true;
     __syncwarp();
 
     // Literal step loop: step = 1 .. T
@@ -700,46 +826,84 @@ __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
             }
             __syncwarp();
 
-            // 1c) rz_drive for cells already reached through W_ZZ
+            // 1c) rz_drive + ez_drive for cells already reached through W_ZZ
             for (uint32_t i = lane; i < kSmCap; i += 32) {
                 const int32_t z_id = xz_nk[i];
                 if (z_id >= 0) {
                     const int32_t rz = z_rel[z_id];
                     const float r_act = USE_WRR ? xr[rz] : ((rz == r_q) ? r_q_act : 0.0f);
                     if (r_act >= T_thresh && r_act > 0.0f) xz_nv[i] += z_wr_val[z_id] * r_act;
+                    const float e_act = sm_ht_lookup_f(xe_k, xe_v, kSmMask, z_entity[z_id]);
+                    if (e_act > 0.0f) xz_nv[i] += e_act;
                 }
             }
             __syncwarp();
 
-            // 1c2) ez_drive (+ rz_drive for newly reached cells) for active entities in X_E(t)
-            for (uint32_t i = lane; i < kSmCap; i += 32) {
-                const int32_t e = xe_k[i];
-                if (e >= 0) {
-                    const float e_act = xe_v[i];
-                    if (e_act > 0.0f) {
-                        const int32_t zb = ent_z_indptr[e];
-                        const int32_t ze = ent_z_indptr[e + 1];
-                        for (int32_t z_id = zb; z_id < ze; ++z_id) {
-                            const int32_t rz = z_rel[z_id];
-                            const float r_act = USE_WRR ? xr[rz] : ((rz == r_q) ? r_q_act : 0.0f);
-                            const float rz_d = (r_act >= T_thresh && r_act > 0.0f) ? (z_wr_val[z_id] * r_act) : 0.0f;
-                            if (e_act + rz_d > eta_Z) {
-                                uint32_t slot = hash_i32(z_id, kSmMask);
-                                bool placed = false;
-                                for (uint32_t p = 0; p < kSmCap; ++p) {
-                                    int32_t prev = atomicCAS(&xz_nk[slot], -1, z_id);
-                                    if (prev == -1) {
-                                        atomicAdd(&xz_nv[slot], e_act + rz_d);
-                                        placed = true;
-                                        break;
-                                    } else if (prev == z_id) {
-                                        atomicAdd(&xz_nv[slot], e_act);
-                                        placed = true;
-                                        break;
+            // 1c2) Newly reached cells from active entities in X_E(t)
+            if (!USE_WRR && eta_Z >= 1.0f) {
+                if (r_q_act >= T_thresh && r_q_act > 0.0f) {
+                    for (uint32_t i = lane; i < kSmCap; i += 32) {
+                        const int32_t e = xe_k[i];
+                        if (e >= 0) {
+                            const float e_act = xe_v[i];
+                            if (e_act > 0.0f) {
+                                const int32_t zb = ent_z_indptr[e];
+                                const int32_t ze = ent_z_indptr[e + 1];
+                                const int32_t pos = bsearch_i32(z_rel + zb, ze - zb, r_q);
+                                if (pos >= 0) {
+                                    const int32_t z_id = zb + pos;
+                                    const float rz_d = z_wr_val[z_id] * r_q_act;
+                                    if (e_act + rz_d > eta_Z) {
+                                        uint32_t slot = hash_i32(z_id, kSmMask);
+                                        bool placed = false;
+                                        for (uint32_t p = 0; p < kSmCap; ++p) {
+                                            int32_t prev = atomicCAS(&xz_nk[slot], -1, z_id);
+                                            if (prev == -1) {
+                                                xz_nv[slot] = e_act + rz_d;
+                                                placed = true;
+                                                break;
+                                            } else if (prev == z_id) {
+                                                placed = true;
+                                                break;
+                                            }
+                                            slot = (slot + 1) & kSmMask;
+                                        }
+                                        if (!placed) ovf = true;
                                     }
-                                    slot = (slot + 1) & kSmMask;
                                 }
-                                if (!placed) ovf = true;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (uint32_t i = lane; i < kSmCap; i += 32) {
+                    const int32_t e = xe_k[i];
+                    if (e >= 0) {
+                        const float e_act = xe_v[i];
+                        if (e_act > 0.0f) {
+                            const int32_t zb = ent_z_indptr[e];
+                            const int32_t ze = ent_z_indptr[e + 1];
+                            for (int32_t z_id = zb; z_id < ze; ++z_id) {
+                                const int32_t rz = z_rel[z_id];
+                                const float r_act = USE_WRR ? xr[rz] : ((rz == r_q) ? r_q_act : 0.0f);
+                                const float rz_d = (r_act >= T_thresh && r_act > 0.0f) ? (z_wr_val[z_id] * r_act) : 0.0f;
+                                if (e_act + rz_d > eta_Z) {
+                                    uint32_t slot = hash_i32(z_id, kSmMask);
+                                    bool placed = false;
+                                    for (uint32_t p = 0; p < kSmCap; ++p) {
+                                        int32_t prev = atomicCAS(&xz_nk[slot], -1, z_id);
+                                        if (prev == -1) {
+                                            xz_nv[slot] = e_act + rz_d;
+                                            placed = true;
+                                            break;
+                                        } else if (prev == z_id) {
+                                            placed = true;
+                                            break;
+                                        }
+                                        slot = (slot + 1) & kSmMask;
+                                    }
+                                    if (!placed) ovf = true;
+                                }
                             }
                         }
                     }
@@ -794,16 +958,50 @@ __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
         const bool inhibit = step >= inhibit_R_from;
         if (USE_WRR) {
             if (step < T) {
-                for (int32_t r = lane; r < K; r += 32) {
-                    float drive = 0.0f;
-                    const float* w_row = W_RR + (size_t)r * (size_t)K;
-                    for (int32_t c = 0; c < K; ++c) {
-                        const float xc = xr[c];
-                        if (xc != 0.0f) drive += w_row[c] * xc;
+                const float max_possible = (xr_all_zero ? 0.0f : w_rr_max_row_sum) + (give_r_in ? 1.0f : 0.0f);
+                if (inhibit && max_possible <= inhibit_value) {
+                    for (int32_t r = lane; r < K; r += 32) xr_n[r] = 0.0f;
+                    xr_all_zero = true;
+                } else if (xr_all_zero) {
+                    bool any_nz = false;
+                    for (int32_t r = lane; r < K; r += 32) {
+                        float drive = (give_r_in && r == r_q) ? 1.0f : 0.0f;
+                        if (inhibit) drive -= inhibit_value;
+                        float v = clip01_f(drive);
+                        xr_n[r] = v;
+                        if (v != 0.0f) any_nz = true;
                     }
-                    if (give_r_in && r == r_q) drive += 1.0f;
-                    if (inhibit) drive -= inhibit_value;
-                    xr_n[r] = clip01_f(drive);
+                    xr_all_zero = (__ballot_sync(0xFFFFFFFFu, any_nz) == 0u);
+                } else {
+                    for (int32_t r = lane; r < K; r += 32) {
+                        float drive = (give_r_in && r == r_q) ? 1.0f : 0.0f;
+                        if (inhibit) drive -= inhibit_value;
+                        xr_n[r] = drive;
+                    }
+                    __syncwarp();
+                    for (int32_t c_base = 0; c_base < K; c_base += 32) {
+                        int32_t c = c_base + lane;
+                        float xc = (c < K) ? xr[c] : 0.0f;
+                        uint32_t nz_mask = __ballot_sync(0xFFFFFFFFu, xc != 0.0f);
+                        while (nz_mask) {
+                            int32_t bit = __ffs(nz_mask) - 1;
+                            nz_mask &= (nz_mask - 1u);
+                            int32_t c_act = c_base + bit;
+                            float xc_act = __shfl_sync(0xFFFFFFFFu, xc, bit);
+                            const float* col_ptr = W_RR_T + (size_t)c_act * (size_t)K;
+                            for (int32_t r = lane; r < K; r += 32) {
+                                xr_n[r] += col_ptr[r] * xc_act;
+                            }
+                        }
+                    }
+                    __syncwarp();
+                    bool any_nz = false;
+                    for (int32_t r = lane; r < K; r += 32) {
+                        float v = clip01_f(xr_n[r]);
+                        xr_n[r] = v;
+                        if (v != 0.0f) any_nz = true;
+                    }
+                    xr_all_zero = (__ballot_sync(0xFFFFFFFFu, any_nz) == 0u);
                 }
             }
             __syncwarp();
@@ -865,7 +1063,8 @@ extern "C" int launch_erz_faithful_small_batch(
     int32_t use_WRR,
     const int32_t* d_q_h,
     const int32_t* d_q_r,
-    const float* d_W_RR,
+    const float* d_W_RR_T,
+    float w_rr_max_row_sum,
     float* d_xr,
     float* d_xr_next,
     const int32_t* d_z_entity,
@@ -891,7 +1090,7 @@ extern "C" int launch_erz_faithful_small_batch(
         erz_faithful_small_batch_kernel<true><<<blocks, threads>>>(
             B, K, T, eta_Z, eta_E, T_thresh, b_bias,
             i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
-            d_q_h, d_q_r, d_W_RR, d_xr, d_xr_next,
+            d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum, d_xr, d_xr_next,
             d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
             d_wzz_indptr, d_wzz_cols, d_wzz_vals,
             d_out_b, d_out_e, d_out_v, d_out_cnt, out_cap,
@@ -901,13 +1100,736 @@ extern "C" int launch_erz_faithful_small_batch(
         erz_faithful_small_batch_kernel<false><<<blocks, threads>>>(
             B, K, T, eta_Z, eta_E, T_thresh, b_bias,
             i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
-            d_q_h, d_q_r, d_W_RR, d_xr, d_xr_next,
+            d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum, d_xr, d_xr_next,
             d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
             d_wzz_indptr, d_wzz_cols, d_wzz_vals,
             d_out_b, d_out_e, d_out_v, d_out_cnt, out_cap,
             out_min_val, out_min_inclusive, d_overflow_flags
         );
     }
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+// ============================================================================
+// 3b. Thread-per-Query Shared-Memory Faithful ERZ Kernel (USE_WRR=0, deg <= 8)
+//     1 thread = 1 query (128 queries per block; 32x fewer threads than kernel 3).
+//     Uses 6 transposed conflict-free shared-memory arrays of capacity kTinyCap=8
+//     (24 KB/block -> 4 blocks/SM on sm_86), zero shared atomics, zero intra-step
+//     __syncwarp(), O(log d) binary search on sorted z_rel in 1c2, and warp-prefix-sum
+//     single-atomic output emission. Exact literal step=1..T ERZ equations with
+//     guaranteed overflow_flags fallback to the dense compacted-CSR path.
+// ============================================================================
+static constexpr int kTinyThreads = 128;
+static constexpr int kTinyCap = 8;
+
+__device__ __forceinline__ float tiny_lookup_f(
+    const int32_t* keys, const float* vals, int32_t cnt, int32_t key
+) {
+    for (int32_t i = 0; i < cnt; ++i) {
+        if (keys[i * kTinyThreads] == key) return vals[i * kTinyThreads];
+    }
+    return 0.0f;
+}
+
+__device__ __forceinline__ bool tiny_contains(
+    const int32_t* keys, int32_t cnt, int32_t key
+) {
+    for (int32_t i = 0; i < cnt; ++i) {
+        if (keys[i * kTinyThreads] == key) return true;
+    }
+    return false;
+}
+
+__device__ __forceinline__ void tiny_add_f(
+    int32_t* keys, float* vals, int32_t& cnt, int32_t key, float delta, bool& ovf
+) {
+    for (int32_t i = 0; i < cnt; ++i) {
+        if (keys[i * kTinyThreads] == key) {
+            vals[i * kTinyThreads] += delta;
+            return;
+        }
+    }
+    if (cnt < kTinyCap) {
+        keys[cnt * kTinyThreads] = key;
+        vals[cnt * kTinyThreads] = delta;
+        ++cnt;
+    } else {
+        ovf = true;
+    }
+}
+
+__device__ __forceinline__ void tiny_max_f(
+    int32_t* keys, float* vals, int32_t& cnt, int32_t key, float val, bool& ovf
+) {
+    for (int32_t i = 0; i < cnt; ++i) {
+        if (keys[i * kTinyThreads] == key) {
+            if (val > vals[i * kTinyThreads]) vals[i * kTinyThreads] = val;
+            return;
+        }
+    }
+    if (cnt < kTinyCap) {
+        keys[cnt * kTinyThreads] = key;
+        vals[cnt * kTinyThreads] = val;
+        ++cnt;
+    } else {
+        ovf = true;
+    }
+}
+
+__global__ void erz_faithful_tiny_thread_batch_kernel(
+    int32_t B,
+    int32_t T,
+    float eta_Z,
+    float eta_E,
+    float T_thresh,
+    float b_bias,
+    int32_t i_e_delay,
+    int32_t hold_R_until_e_delay,
+    int32_t inhibit_R_from,
+    float inhibit_value,
+    const int32_t* __restrict__ q_h,
+    const int32_t* __restrict__ q_r,
+    const int32_t* __restrict__ z_entity,
+    const int32_t* __restrict__ z_rel,
+    const float* __restrict__ z_wr_val,
+    const int32_t* __restrict__ ent_z_indptr,
+    const int32_t* __restrict__ wzz_indptr,
+    const int32_t* __restrict__ wzz_cols,
+    const float* __restrict__ wzz_vals,
+    int32_t* __restrict__ out_b,
+    int32_t* __restrict__ out_e,
+    float* __restrict__ out_v,
+    int32_t* __restrict__ out_cnt,
+    int32_t out_cap,
+    float out_min_val,
+    int32_t out_min_inclusive,
+    int32_t* __restrict__ overflow_flags
+) {
+    // 6 transposed bank-conflict-free arrays: 6 * 8 * 128 * 4 = 24 KB / block
+    __shared__ int32_t s_xe_k[kTinyCap][kTinyThreads];
+    __shared__ float   s_xe_v[kTinyCap][kTinyThreads];
+    __shared__ int32_t s_xz_k0[kTinyCap][kTinyThreads];
+    __shared__ float   s_xz_v0[kTinyCap][kTinyThreads];
+    __shared__ int32_t s_xz_k1[kTinyCap][kTinyThreads];
+    __shared__ float   s_xz_v1[kTinyCap][kTinyThreads];
+
+    const int32_t tid = threadIdx.x;
+    const int32_t lane = tid & 31;
+    const int32_t b = blockIdx.x * kTinyThreads + tid;
+
+    int32_t* xe_k  = &s_xe_k[0][tid];
+    float*   xe_v  = &s_xe_v[0][tid];
+    int32_t* xz_k  = &s_xz_k0[0][tid];
+    float*   xz_v  = &s_xz_v0[0][tid];
+    int32_t* xz_nk = &s_xz_k1[0][tid];
+    float*   xz_nv = &s_xz_v1[0][tid];
+
+    int32_t my_emit = 0;
+    bool ovf = false;
+
+    if (b < B) {
+        const int32_t h = q_h[b];
+        const int32_t r_q = q_r[b];
+        if (eta_Z < 1.0f) ovf = true;
+
+        int32_t xe_cnt = 0;
+        int32_t xz_cnt = 0;
+        float r_q_act = 0.0f;
+        const int32_t hold_limit = (i_e_delay > 1) ? i_e_delay : 1;
+
+        for (int32_t step = 1; step <= T && !ovf; ++step) {
+            int32_t xz_ncnt = 0;
+
+            // (1) Z(t+1) = gated_relu(zz_drive + ez_drive + rz_drive, eta_Z) [dead on final step]
+            if (step < T) {
+                const bool r_active = (r_q_act >= T_thresh && r_q_act > 0.0f);
+
+                // 1a) zz_base = W_ZZ @ X_Z(t)
+                for (int32_t i = 0; i < xz_cnt && !ovf; ++i) {
+                    const int32_t z_src = xz_k[i * kTinyThreads];
+                    const float act = xz_v[i * kTinyThreads];
+                    if (act > 0.0f) {
+                        const int32_t zb = wzz_indptr[z_src];
+                        const int32_t ze = wzz_indptr[z_src + 1];
+                        for (int32_t p = zb; p < ze; ++p) {
+                            tiny_add_f(xz_nk, xz_nv, xz_ncnt, wzz_cols[p], wzz_vals[p] * act, ovf);
+                            if (ovf) break;
+                        }
+                    }
+                }
+
+                // 1b + 1c) b_bias + rz_drive + ez_drive for cells reached through W_ZZ
+                if (!ovf && xz_ncnt > 0) {
+                    for (int32_t i = 0; i < xz_ncnt; ++i) {
+                        float acc = xz_nv[i * kTinyThreads];
+                        if (acc > 0.0f) acc += b_bias;
+                        const int32_t z_id = xz_nk[i * kTinyThreads];
+                        if (r_active && z_rel[z_id] == r_q) {
+                            acc += z_wr_val[z_id] * r_q_act;
+                        }
+                        if (xe_cnt > 0) {
+                            const float e_act = tiny_lookup_f(xe_k, xe_v, xe_cnt, z_entity[z_id]);
+                            if (e_act > 0.0f) acc += e_act;
+                        }
+                        xz_nv[i * kTinyThreads] = acc;
+                    }
+                }
+
+                // 1c2) Newly reached cells from active X_E(t) + active r_q (exact O(log d) bsearch)
+                if (!ovf && r_active && xe_cnt > 0) {
+                    for (int32_t i = 0; i < xe_cnt && !ovf; ++i) {
+                        const float e_act = xe_v[i * kTinyThreads];
+                        if (e_act > 0.0f) {
+                            const int32_t e = xe_k[i * kTinyThreads];
+                            const int32_t zb = ent_z_indptr[e];
+                            const int32_t ze = ent_z_indptr[e + 1];
+                            const int32_t pos = bsearch_i32(z_rel + zb, ze - zb, r_q);
+                            if (pos >= 0) {
+                                const int32_t z_id = zb + pos;
+                                const float drive = e_act + z_wr_val[z_id] * r_q_act;
+                                if (drive > eta_Z && !tiny_contains(xz_nk, xz_ncnt, z_id)) {
+                                    if (xz_ncnt < kTinyCap) {
+                                        xz_nk[xz_ncnt * kTinyThreads] = z_id;
+                                        xz_nv[xz_ncnt * kTinyThreads] = drive;
+                                        ++xz_ncnt;
+                                    } else {
+                                        ovf = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 1d) Apply gated_relu(..., eta_Z) and compact active Z cells
+                if (!ovf && xz_ncnt > 0) {
+                    int32_t kept = 0;
+                    for (int32_t i = 0; i < xz_ncnt; ++i) {
+                        const float v = gated_relu_f(xz_nv[i * kTinyThreads], eta_Z);
+                        if (v > 0.0f) {
+                            if (kept != i) xz_nk[kept * kTinyThreads] = xz_nk[i * kTinyThreads];
+                            xz_nv[kept * kTinyThreads] = v;
+                            ++kept;
+                        }
+                    }
+                    xz_ncnt = kept;
+                }
+            }
+
+            // (2) E(t+1) = clip(gated_relu(max_r X_Z(t)[e, r], eta_E) + inp_E, 0, 1)
+            // Step 2 reads ONLY xz_k/v (never xe_k/v), so overwrite xe_k/v in place!
+            xe_cnt = 0;
+            for (int32_t i = 0; i < xz_cnt && !ovf; ++i) {
+                const float z_act = xz_v[i * kTinyThreads];
+                if (z_act > 0.0f) {
+                    const float ro = gated_relu_f(z_act, eta_E);
+                    if (ro > 0.0f) {
+                        tiny_max_f(xe_k, xe_v, xe_cnt, z_entity[xz_k[i * kTinyThreads]], ro, ovf);
+                    }
+                }
+            }
+            if (!ovf && step == i_e_delay) {
+                tiny_add_f(xe_k, xe_v, xe_cnt, h, 1.0f, ovf);
+            }
+            for (int32_t i = 0; i < xe_cnt; ++i) {
+                xe_v[i * kTinyThreads] = clip01_f(xe_v[i * kTinyThreads]);
+            }
+
+            // (3) R(t+1) = clip(inp_R, 0, 1)  [USE_WRR == false]
+            if (step < T) {
+                const bool give_r_in = (hold_R_until_e_delay && step <= hold_limit) || (step == 1);
+                const bool inhibit = step >= inhibit_R_from;
+                float drive = give_r_in ? 1.0f : 0.0f;
+                if (inhibit) drive -= inhibit_value;
+                r_q_act = clip01_f(drive);
+            }
+
+            // Swap current <-> next X_Z pointers
+            int32_t* tmp_k = xz_k; xz_k = xz_nk; xz_nk = tmp_k;
+            float*   tmp_f = xz_v; xz_v = xz_nv; xz_nv = tmp_f;
+            xz_cnt = xz_ncnt;
+        }
+
+        // Filter surviving final X_E entries in-place before warp-aggregated emission
+        if (!ovf && xe_cnt > 0) {
+            for (int32_t i = 0; i < xe_cnt; ++i) {
+                const int32_t e = xe_k[i * kTinyThreads];
+                const float val = xe_v[i * kTinyThreads];
+                const bool keep = (e != h) && (out_min_inclusive ? (val >= out_min_val) : (val > out_min_val));
+                if (keep) {
+                    if (my_emit != i) {
+                        xe_k[my_emit * kTinyThreads] = e;
+                        xe_v[my_emit * kTinyThreads] = val;
+                    }
+                    ++my_emit;
+                }
+            }
+        }
+    }
+
+    // Warp-prefix-sum single-atomic emission (all 32 lanes participate)
+    const uint32_t mask = 0xFFFFFFFFu;
+    int32_t scan = my_emit;
+    #pragma unroll
+    for (int offset = 1; offset < 32; offset <<= 1) {
+        int32_t up = __shfl_up_sync(mask, scan, offset);
+        if (lane >= offset) scan += up;
+    }
+    const int32_t warp_tot = __shfl_sync(mask, scan, 31);
+    int32_t warp_base = 0;
+    if (lane == 0 && warp_tot > 0) {
+        warp_base = atomicAdd(out_cnt, warp_tot);
+    }
+    warp_base = __shfl_sync(mask, warp_base, 0);
+    const int32_t my_pos = warp_base + (scan - my_emit);
+
+    if (b < B) {
+        if (my_emit > 0) {
+            for (int32_t i = 0; i < my_emit; ++i) {
+                const int32_t pos = my_pos + i;
+                if (pos < out_cap) {
+                    out_b[pos] = b;
+                    out_e[pos] = xe_k[i * kTinyThreads];
+                    out_v[pos] = xe_v[i * kTinyThreads];
+                } else {
+                    ovf = true;
+                }
+            }
+        }
+        if (ovf) overflow_flags[b] = 1;
+    }
+}
+
+extern "C" int launch_erz_faithful_tiny_batch(
+    int32_t B,
+    int32_t T,
+    float eta_Z,
+    float eta_E,
+    float T_thresh,
+    float b_bias,
+    int32_t i_e_delay,
+    int32_t hold_R_until_e_delay,
+    int32_t inhibit_R_from,
+    float inhibit_value,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    const int32_t* d_z_entity,
+    const int32_t* d_z_rel,
+    const float* d_z_wr_val,
+    const int32_t* d_ent_z_indptr,
+    const int32_t* d_wzz_indptr,
+    const int32_t* d_wzz_cols,
+    const float* d_wzz_vals,
+    int32_t* d_out_b,
+    int32_t* d_out_e,
+    float* d_out_v,
+    int32_t* d_out_cnt,
+    int32_t out_cap,
+    float out_min_val,
+    int32_t out_min_inclusive,
+    int32_t* d_overflow_flags
+) {
+    if (B <= 0) return 0;
+    static bool carveout_set = false;
+    if (!carveout_set) {
+        cudaFuncSetAttribute(
+            erz_faithful_tiny_thread_batch_kernel,
+            cudaFuncAttributePreferredSharedMemoryCarveout,
+            cudaSharedmemCarveoutMaxShared
+        );
+        carveout_set = true;
+    }
+    const int blocks = (B + kTinyThreads - 1) / kTinyThreads;
+    erz_faithful_tiny_thread_batch_kernel<<<blocks, kTinyThreads>>>(
+        B, T, eta_Z, eta_E, T_thresh, b_bias,
+        i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
+        d_q_h, d_q_r,
+        d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
+        d_wzz_indptr, d_wzz_cols, d_wzz_vals,
+        d_out_b, d_out_e, d_out_v, d_out_cnt, out_cap,
+        out_min_val, out_min_inclusive, d_overflow_flags
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+// ============================================================================
+// 4. Sparse-Activated Single-Query ERZ Trajectory-Recording Kernel (Interpretability!)
+//    1 CUDA block (256 threads) executes the LITERAL step=1..T ERZ dynamics
+//    (including final step X_Z(T) and X_R(T)!) and emits the exact sparse
+//    active_E, active_R, active_Z snapshots at EVERY step t=1..T in a single
+//    GPU kernel launch (100x faster than dense N_Z_enc csrmv on 1M-entity graphs!).
+//    If any arena or trace buffer saturates, overflow_flag[0] = 1 so the host
+//    transparently falls back to the exact dense compacted-CSR path.
+// ============================================================================
+__global__ void erz_faithful_record_single_kernel(
+    int32_t K,
+    int32_t T,
+    uint32_t arena_cap,
+    float eta_Z,
+    float eta_E,
+    float T_thresh,
+    float b_bias,
+    int32_t i_e_delay,
+    int32_t hold_R_until_e_delay,
+    int32_t inhibit_R_from,
+    float inhibit_value,
+    int32_t use_WRR,
+    int32_t h,
+    int32_t r_q,
+    const float* __restrict__ W_RR_T,
+    float w_rr_max_row_sum,
+    const int32_t* __restrict__ z_entity,
+    const int32_t* __restrict__ z_rel,
+    const float* __restrict__ z_wr_val,
+    const int32_t* __restrict__ ent_z_indptr,
+    const int32_t* __restrict__ wzz_indptr,
+    const int32_t* __restrict__ wzz_cols,
+    const float* __restrict__ wzz_vals,
+    int32_t* __restrict__ xe_k,
+    float* __restrict__ xe_v,
+    int32_t* __restrict__ xe_nk,
+    float* __restrict__ xe_nv,
+    int32_t* __restrict__ xz_k,
+    float* __restrict__ xz_v,
+    int32_t* __restrict__ xz_nk,
+    float* __restrict__ xz_nv,
+    float* __restrict__ xr,
+    float* __restrict__ xr_n,
+    int32_t trace_e_cap,
+    int32_t* __restrict__ tr_e_indptr,
+    int32_t* __restrict__ tr_e_ids,
+    float* __restrict__ tr_e_vals,
+    int32_t trace_r_cap,
+    int32_t* __restrict__ tr_r_indptr,
+    int32_t* __restrict__ tr_r_ids,
+    float* __restrict__ tr_r_vals,
+    int32_t trace_z_cap,
+    int32_t max_z_per_step,
+    int32_t* __restrict__ tr_z_indptr,
+    int32_t* __restrict__ tr_z_total,
+    int32_t* __restrict__ tr_z_ids,
+    float* __restrict__ tr_z_vals,
+    int32_t* __restrict__ overflow_flag
+) {
+    if (blockIdx.x > 0) return;
+    const uint32_t mask = arena_cap - 1u;
+    bool ovf = false;
+
+    for (int32_t r = threadIdx.x; r < K; r += blockDim.x) xr[r] = 0.0f;
+
+    __shared__ int32_t s_nz_c[256];
+    __shared__ float   s_nz_v[256];
+    __shared__ int32_t s_nz_cnt;
+    __shared__ int32_t s_xr_any_nz;
+    __shared__ int32_t s_e_cnt;
+    __shared__ int32_t s_r_cnt;
+    __shared__ int32_t s_z_cnt;
+    __shared__ int32_t s_z_step_tot;
+    __shared__ int32_t s_z_step_kept;
+
+    if (threadIdx.x == 0) {
+        s_xr_any_nz = 0;
+        s_e_cnt = 0;
+        s_r_cnt = 0;
+        s_z_cnt = 0;
+        tr_e_indptr[0] = 0;
+        tr_r_indptr[0] = 0;
+        tr_z_indptr[0] = 0;
+    }
+    __syncthreads();
+
+    for (int32_t step = 1; step <= T; ++step) {
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            xe_nk[i] = -1; xe_nv[i] = 0.0f;
+            xz_nk[i] = -1; xz_nv[i] = 0.0f;
+        }
+        __syncthreads();
+
+        // (1) Z(t+1) — executed on ALL steps 1..T (including T for full trajectory recording!)
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            const int32_t z_src = xz_k[i];
+            if (z_src >= 0 && xz_v[i] > 0.0f) {
+                const float act = xz_v[i];
+                const int32_t zb = wzz_indptr[z_src];
+                const int32_t ze = wzz_indptr[z_src + 1];
+                for (int32_t p = zb; p < ze; ++p) {
+                    if (!ht_add_f(xz_nk, xz_nv, mask, wzz_cols[p], wzz_vals[p] * act)) ovf = true;
+                }
+            }
+        }
+        __syncthreads();
+
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            if (xz_nk[i] >= 0 && xz_nv[i] > 0.0f) xz_nv[i] += b_bias;
+        }
+        __syncthreads();
+
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            const int32_t z_id = xz_nk[i];
+            if (z_id >= 0) {
+                const int32_t rz = z_rel[z_id];
+                const float r_act = xr[rz];
+                if (r_act >= T_thresh && r_act > 0.0f) {
+                    xz_nv[i] += z_wr_val[z_id] * r_act;
+                }
+                const float e_act = ht_lookup_f(xe_k, xe_v, mask, z_entity[z_id]);
+                if (e_act > 0.0f) {
+                    xz_nv[i] += e_act;
+                }
+            }
+        }
+        __syncthreads();
+
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            const int32_t e = xe_k[i];
+            if (e >= 0 && xe_v[i] > 0.0f) {
+                const float e_act = xe_v[i];
+                const int32_t zb = ent_z_indptr[e];
+                const int32_t ze = ent_z_indptr[e + 1];
+                for (int32_t z_id = zb; z_id < ze; ++z_id) {
+                    const int32_t rz = z_rel[z_id];
+                    const float r_act = xr[rz];
+                    const float rz_d = (r_act >= T_thresh && r_act > 0.0f) ? (z_wr_val[z_id] * r_act) : 0.0f;
+                    if (e_act + rz_d > eta_Z) {
+                        uint32_t slot = hash_i32(z_id, mask);
+                        bool placed = false;
+                        for (uint32_t p = 0; p < 128; ++p) {
+                            int32_t prev = atomicCAS(&xz_nk[slot], -1, z_id);
+                            if (prev == -1) {
+                                xz_nv[slot] = e_act + rz_d;
+                                placed = true;
+                                break;
+                            } else if (prev == z_id) {
+                                placed = true;
+                                break;
+                            }
+                            slot = (slot + 1u) & mask;
+                        }
+                        if (!placed) ovf = true;
+                    }
+                }
+            }
+        }
+        __syncthreads();
+
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            if (xz_nk[i] >= 0) {
+                float v = gated_relu_f(xz_nv[i], eta_Z);
+                if (v > 0.0f) {
+                    xz_nv[i] = v;
+                } else {
+                    xz_nk[i] = -1;
+                    xz_nv[i] = 0.0f;
+                }
+            }
+        }
+
+        // (2) E(t+1)
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            const int32_t z_id = xz_k[i];
+            if (z_id >= 0 && xz_v[i] > 0.0f) {
+                const float ro = gated_relu_f(xz_v[i], eta_E);
+                if (ro > 0.0f) {
+                    uint32_t slot = hash_i32(z_entity[z_id], mask);
+                    bool placed = false;
+                    for (uint32_t p = 0; p < 128; ++p) {
+                        int32_t prev = atomicCAS(&xe_nk[slot], -1, z_entity[z_id]);
+                        if (prev == -1 || prev == z_entity[z_id]) {
+                            atomicMaxNonNegFloat(&xe_nv[slot], ro);
+                            placed = true;
+                            break;
+                        }
+                        slot = (slot + 1u) & mask;
+                    }
+                    if (!placed) ovf = true;
+                }
+            }
+        }
+        __syncthreads();
+
+        if (step == i_e_delay && threadIdx.x == 0) {
+            if (!ht_add_f(xe_nk, xe_nv, mask, h, 1.0f)) ovf = true;
+        }
+        __syncthreads();
+
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            if (xe_nk[i] >= 0) xe_nv[i] = clip01_f(xe_nv[i]);
+        }
+
+        // (3) R(t+1) — executed on ALL steps 1..T
+        const int32_t hold_limit = (i_e_delay > 1) ? i_e_delay : 1;
+        const bool give_r_in = (hold_R_until_e_delay && step <= hold_limit) || (step == 1);
+        const bool inhibit = (step >= inhibit_R_from);
+        const float max_possible = (use_WRR && s_xr_any_nz ? w_rr_max_row_sum : 0.0f) + (give_r_in ? 1.0f : 0.0f);
+
+        if (inhibit && max_possible <= inhibit_value) {
+            for (int32_t r = threadIdx.x; r < K; r += blockDim.x) xr_n[r] = 0.0f;
+            if (threadIdx.x == 0) s_xr_any_nz = 0;
+        } else if (!use_WRR || !s_xr_any_nz) {
+            int32_t local_nz = 0;
+            for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                float drive = (give_r_in && r == r_q) ? 1.0f : 0.0f;
+                if (inhibit) drive -= inhibit_value;
+                float v = clip01_f(drive);
+                xr_n[r] = v;
+                if (v != 0.0f) local_nz = 1;
+            }
+            if (threadIdx.x == 0) s_xr_any_nz = 0;
+            __syncthreads();
+            if (local_nz) atomicExch(&s_xr_any_nz, 1);
+        } else {
+            for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                float drive = (give_r_in && r == r_q) ? 1.0f : 0.0f;
+                if (inhibit) drive -= inhibit_value;
+                xr_n[r] = drive;
+            }
+            __syncthreads();
+            for (int32_t c_base = 0; c_base < K; c_base += 256) {
+                if (threadIdx.x == 0) s_nz_cnt = 0;
+                __syncthreads();
+                int32_t c = c_base + threadIdx.x;
+                if (c < K && xr[c] != 0.0f) {
+                    int32_t pos = atomicAdd(&s_nz_cnt, 1);
+                    s_nz_c[pos] = c;
+                    s_nz_v[pos] = xr[c];
+                }
+                __syncthreads();
+                int32_t n_act = s_nz_cnt;
+                for (int32_t k = 0; k < n_act; ++k) {
+                    const float* col_ptr = W_RR_T + (size_t)s_nz_c[k] * (size_t)K;
+                    const float xc = s_nz_v[k];
+                    for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                        xr_n[r] += col_ptr[r] * xc;
+                    }
+                }
+                __syncthreads();
+            }
+            if (threadIdx.x == 0) s_xr_any_nz = 0;
+            __syncthreads();
+            int32_t local_nz = 0;
+            for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+                float v = clip01_f(xr_n[r]);
+                xr_n[r] = v;
+                if (v != 0.0f) local_nz = 1;
+            }
+            if (local_nz) atomicExch(&s_xr_any_nz, 1);
+        }
+        __syncthreads();
+
+        // Swap pointers: xe_k/v, xz_k/v, xr now hold step's state
+        int32_t* tmp_k; float* tmp_v;
+        tmp_k = xe_k; xe_k = xe_nk; xe_nk = tmp_k;
+        tmp_v = xe_v; xe_v = xe_nv; xe_nv = tmp_v;
+        tmp_k = xz_k; xz_k = xz_nk; xz_nk = tmp_k;
+        tmp_v = xz_v; xz_v = xz_nv; xz_nv = tmp_v;
+        tmp_v = xr;   xr   = xr_n;  xr_n  = tmp_v;
+        if (threadIdx.x == 0) {
+            s_z_step_tot = 0;
+            s_z_step_kept = 0;
+        }
+        __syncthreads();
+
+        // Record step snapshot: active_E, active_R, active_Z
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            if (xe_k[i] >= 0 && xe_v[i] > 0.0f) {
+                int32_t pos = atomicAdd(&s_e_cnt, 1);
+                if (pos < trace_e_cap) {
+                    tr_e_ids[pos] = xe_k[i];
+                    tr_e_vals[pos] = xe_v[i];
+                } else {
+                    ovf = true;
+                }
+            }
+        }
+        for (int32_t r = threadIdx.x; r < K; r += blockDim.x) {
+            if (xr[r] > 0.0f) {
+                int32_t pos = atomicAdd(&s_r_cnt, 1);
+                if (pos < trace_r_cap) {
+                    tr_r_ids[pos] = r;
+                    tr_r_vals[pos] = xr[r];
+                } else {
+                    ovf = true;
+                }
+            }
+        }
+        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+            if (xz_k[i] >= 0 && xz_v[i] > 0.0f) {
+                atomicAdd(&s_z_step_tot, 1);
+                int32_t kept = atomicAdd(&s_z_step_kept, 1);
+                if (kept < max_z_per_step) {
+                    int32_t pos = atomicAdd(&s_z_cnt, 1);
+                    if (pos < trace_z_cap) {
+                        tr_z_ids[pos] = xz_k[i];
+                        tr_z_vals[pos] = xz_v[i];
+                    } else {
+                        ovf = true;
+                    }
+                }
+            }
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            tr_e_indptr[step] = (s_e_cnt < trace_e_cap) ? s_e_cnt : trace_e_cap;
+            tr_r_indptr[step] = (s_r_cnt < trace_r_cap) ? s_r_cnt : trace_r_cap;
+            tr_z_indptr[step] = (s_z_cnt < trace_z_cap) ? s_z_cnt : trace_z_cap;
+            tr_z_total[step - 1] = s_z_step_tot;
+        }
+        __syncthreads();
+    }
+
+    if (ovf) atomicExch(overflow_flag, 1);
+}
+
+extern "C" int launch_erz_faithful_record_single(
+    int32_t K,
+    int32_t T,
+    uint32_t arena_cap,
+    float eta_Z,
+    float eta_E,
+    float T_thresh,
+    float b_bias,
+    int32_t i_e_delay,
+    int32_t hold_R_until_e_delay,
+    int32_t inhibit_R_from,
+    float inhibit_value,
+    int32_t use_WRR,
+    int32_t h,
+    int32_t r_q,
+    const float* d_W_RR_T,
+    float w_rr_max_row_sum,
+    const int32_t* d_z_entity,
+    const int32_t* d_z_rel,
+    const float* d_z_wr_val,
+    const int32_t* d_ent_z_indptr,
+    const int32_t* d_wzz_indptr,
+    const int32_t* d_wzz_cols,
+    const float* d_wzz_vals,
+    int32_t* d_xe_k, float* d_xe_v, int32_t* d_xe_nk, float* d_xe_nv,
+    int32_t* d_xz_k, float* d_xz_v, int32_t* d_xz_nk, float* d_xz_nv,
+    float* d_xr, float* d_xr_n,
+    int32_t trace_e_cap, int32_t* d_tr_e_indptr, int32_t* d_tr_e_ids, float* d_tr_e_vals,
+    int32_t trace_r_cap, int32_t* d_tr_r_indptr, int32_t* d_tr_r_ids, float* d_tr_r_vals,
+    int32_t trace_z_cap, int32_t max_z_per_step, int32_t* d_tr_z_indptr, int32_t* d_tr_z_total,
+    int32_t* d_tr_z_ids, float* d_tr_z_vals,
+    int32_t* d_overflow_flag
+) {
+    erz_faithful_record_single_kernel<<<1, 256>>>(
+        K, T, arena_cap, eta_Z, eta_E, T_thresh, b_bias,
+        i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value, use_WRR,
+        h, r_q, d_W_RR_T, w_rr_max_row_sum,
+        d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
+        d_wzz_indptr, d_wzz_cols, d_wzz_vals,
+        d_xe_k, d_xe_v, d_xe_nk, d_xe_nv,
+        d_xz_k, d_xz_v, d_xz_nk, d_xz_nv,
+        d_xr, d_xr_n,
+        trace_e_cap, d_tr_e_indptr, d_tr_e_ids, d_tr_e_vals,
+        trace_r_cap, d_tr_r_indptr, d_tr_r_ids, d_tr_r_vals,
+        trace_z_cap, max_z_per_step, d_tr_z_indptr, d_tr_z_total,
+        d_tr_z_ids, d_tr_z_vals,
+        d_overflow_flag
+    );
     cudaError_t err = cudaGetLastError();
     return (err == cudaSuccess) ? 0 : (int)err;
 }

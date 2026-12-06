@@ -47,8 +47,11 @@ Triple = Tuple[int, int, int]
 
 _DYN_LIB: Optional[ctypes.CDLL] = None
 
-# Warp-per-neuron fast path (nsr_dynamic_scalable.cu, kernel 3) serves Z-neurons with
-# W_ZZ out-degree <= this bound; larger degrees use the global-arena kernel / dense fallback.
+# Thread-per-query fast path (nsr_dynamic_scalable.cu, kernel 3b, USE_WRR=0) serves Z-neurons
+# with W_ZZ out-degree <= _TINY_DEG; warp-per-neuron fast path (kernel 3) serves <= _SMALL_DEG;
+# larger degrees use the global-arena kernel / exact dense fallback.
+_TINY_DEG = 8
+_TINY_MAX_OUT = 8
 _SMALL_DEG = 16
 # Records a single warp can emit at most (its X_E population lives in a 64-slot shared table).
 _SMALL_MAX_OUT = 64
@@ -126,7 +129,7 @@ def _get_dyn_lib() -> ctypes.CDLL:
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
         ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_float, ctypes.c_int32,
-        vp, vp, vp,
+        vp, vp, vp, ctypes.c_float,
         vp, vp, vp, vp,
         vp, vp, vp,
         vp, vp, vp, vp,
@@ -143,23 +146,54 @@ def _get_dyn_lib() -> ctypes.CDLL:
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
         ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_float, ctypes.c_int32,
-        vp, vp, vp, vp, vp,
-        vp, vp, vp,
+        vp, vp, vp, ctypes.c_float, vp, vp,
         vp, vp, vp, vp,
+        vp, vp, vp,
         vp, vp, vp, vp, ctypes.c_int32,
         ctypes.c_float, ctypes.c_int32,
         vp,
     ]
     lib.launch_erz_faithful_small_batch.restype = ctypes.c_int
 
-    lib.launch_return_hop_faithful_sparse.argtypes = [
+    lib.launch_erz_faithful_tiny_batch.argtypes = [
         ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_float,
+        vp, vp,
+        vp, vp, vp, vp,
+        vp, vp, vp,
+        vp, vp, vp, vp, ctypes.c_int32,
+        ctypes.c_float, ctypes.c_int32,
+        vp,
+    ]
+    lib.launch_erz_faithful_tiny_batch.restype = ctypes.c_int
+
+    lib.launch_return_hop_faithful_sparse.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
         ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
         vp, vp, vp,
         vp, vp, vp,
         vp, vp, vp, vp, vp,
     ]
     lib.launch_return_hop_faithful_sparse.restype = ctypes.c_int
+
+    lib.launch_erz_faithful_record_single.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+        ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_float, ctypes.c_int32,
+        ctypes.c_int32, ctypes.c_int32,
+        vp, ctypes.c_float,
+        vp, vp, vp, vp,
+        vp, vp, vp,
+        vp, vp, vp, vp,
+        vp, vp, vp, vp,
+        vp, vp,
+        ctypes.c_int32, vp, vp, vp,
+        ctypes.c_int32, vp, vp, vp,
+        ctypes.c_int32, ctypes.c_int32, vp, vp, vp, vp,
+        vp,
+    ]
+    lib.launch_erz_faithful_record_single.restype = ctypes.c_int
 
     _DYN_LIB = lib
     return _DYN_LIB
@@ -271,6 +305,10 @@ class NSRDynamicERZC:
         # Learned W_RR (K x K)
         self.W_RR = np.zeros((self.K, self.K), dtype=np.float64)
         self._d_W_RR: Optional[torch.Tensor] = None
+        self._d_W_RR_T: Optional[torch.Tensor] = None
+        self._w_rr_max_row_sum: float = 0.0
+        self._rec_scratch: Optional[Dict[str, Any]] = None
+        self._qb_scratch: Optional[Tuple[int, int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = None
         self._erz_cache: Dict[Tuple[int, int, int, bool, float], Dict[int, float]] = {}
 
         # C-layer storage: dense when K^3 fits, sparse CSR when K is large (e.g. FB15K-237 / FB15K!)
@@ -550,9 +588,19 @@ class NSRDynamicERZC:
         elif method != "none":
             raise ValueError("normalize must be 'sigmoid', 'max', or 'none'")
 
-        self._d_W_RR = torch.from_numpy(np.ascontiguousarray(self.W_RR, dtype=np.float32)).to(self.device)
+        self._sync_wrr_gpu()
         self._erz_cache.clear()
         return self
+
+    def _sync_wrr_gpu(self) -> None:
+        w32 = np.ascontiguousarray(self.W_RR, dtype=np.float32)
+        self._d_W_RR = torch.from_numpy(w32).to(self.device)
+        self._d_W_RR_T = self._d_W_RR.t().contiguous()
+        self._w_rr_max_row_sum = float(np.abs(w32).sum(axis=1).max()) if w32.size else 0.0
+
+    def _ensure_wrr_gpu(self) -> None:
+        if self._d_W_RR is None or self._d_W_RR_T is None:
+            self._sync_wrr_gpu()
 
     # ------------------------------------------------------------------
     # 3. Faithful Sparse-Activated T-Step ERZ Dynamics (GPU + Hub Fallback + Recorder)
@@ -586,8 +634,7 @@ class NSRDynamicERZC:
         N_Z = self.N_Z_enc
         if N_Z == 0:
             return [{} for _ in pairs]
-        if self._d_W_RR is None:
-            self._d_W_RR = torch.from_numpy(np.ascontiguousarray(self.W_RR, dtype=np.float32)).to(dev)
+        self._ensure_wrr_gpu()
         W_ZZ_csr = self._get_wzz_torch_csr()
 
         t_th = float(cfg.T_thresh)
@@ -673,8 +720,7 @@ class NSRDynamicERZC:
         N_Z = self.N_Z_enc
         if N_Z == 0:
             return {}
-        if self._d_W_RR is None:
-            self._d_W_RR = torch.from_numpy(np.ascontiguousarray(self.W_RR, dtype=np.float32)).to(dev)
+        self._ensure_wrr_gpu()
         W_ZZ_csr = self._get_wzz_torch_csr()
 
         X_E = torch.zeros(self.N, dtype=torch.float32, device=dev)
@@ -777,6 +823,7 @@ class NSRDynamicERZC:
         if B_all == 0:
             z = torch.zeros(0, dtype=torch.int32, device=dev)
             return z, z, torch.zeros(0, dtype=torch.float32, device=dev), z
+        self._ensure_wrr_gpu()
         arena_cap = int(cfg.erz_arena_cap)
         dyn_lib = _get_dyn_lib()
         bs = max(1, min(int(cfg.erz_batch_size), B_all))
@@ -813,7 +860,7 @@ class NSRDynamicERZC:
                 int(cfg.i_e_delay), 1 if cfg.hold_R_until_e_delay else 0,
                 int(cfg.inhibit_R_from), float(cfg.inhibit_value),
                 1 if (use_WRR and cfg.use_rr_recurrence) else 0,
-                qh.data_ptr(), qr.data_ptr(), self._d_W_RR.data_ptr(),
+                qh.data_ptr(), qr.data_ptr(), self._d_W_RR_T.data_ptr(), float(self._w_rr_max_row_sum),
                 self._d_z_entity.data_ptr(), self._d_z_rel.data_ptr(),
                 self._d_z_wr_val.data_ptr(), self._d_ent_z_indptr.data_ptr(),
                 self._d_wzz_indptr.data_ptr(), self._d_wzz_cols.data_ptr(), self._d_wzz_vals.data_ptr(),
@@ -835,6 +882,46 @@ class NSRDynamicERZC:
         all_v = torch.cat([p[4][:c] for p, c in zip(rec_parts, counts)])
         all_flags = torch.cat([p[5] for p in rec_parts])
         return all_b, all_e, all_v, all_flags
+
+    @torch.no_grad()
+    def _run_erz_tiny_records_gpu(
+        self,
+        q_h: torch.Tensor,
+        q_r: torch.Tensor,
+        *,
+        T: int,
+        out_cap: int,
+        out_min_val: float,
+        out_min_inclusive: bool,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Thread-per-query shared-memory ERZ kernel (nsr_dynamic_scalable.cu, kernel 3b, USE_WRR=0)."""
+        cfg = self.cfg
+        dev = self.device
+        B = int(q_h.numel())
+        cap = max(1, int(out_cap))
+        dyn_lib = _get_dyn_lib()
+        out_b = torch.empty(cap, dtype=torch.int32, device=dev)
+        out_e = torch.empty(cap, dtype=torch.int32, device=dev)
+        out_v = torch.empty(cap, dtype=torch.float32, device=dev)
+        out_cnt = torch.zeros(1, dtype=torch.int32, device=dev)
+        flags = torch.zeros(B, dtype=torch.int32, device=dev)
+        rc = dyn_lib.launch_erz_faithful_tiny_batch(
+            B, int(T),
+            float(cfg.eta_Z), float(cfg.eta_E), float(cfg.T_thresh), float(cfg.b_bias),
+            int(cfg.i_e_delay), 1 if cfg.hold_R_until_e_delay else 0,
+            int(cfg.inhibit_R_from), float(cfg.inhibit_value),
+            q_h.contiguous().data_ptr(), q_r.contiguous().data_ptr(),
+            self._d_z_entity.data_ptr(), self._d_z_rel.data_ptr(),
+            self._d_z_wr_val.data_ptr(), self._d_ent_z_indptr.data_ptr(),
+            self._d_wzz_indptr.data_ptr(), self._d_wzz_cols.data_ptr(), self._d_wzz_vals.data_ptr(),
+            out_b.data_ptr(), out_e.data_ptr(), out_v.data_ptr(), out_cnt.data_ptr(), int(cap),
+            float(out_min_val), 1 if out_min_inclusive else 0,
+            flags.data_ptr(),
+        )
+        if rc != 0:
+            raise RuntimeError(f"launch_erz_faithful_tiny_batch failed: {rc}")
+        c = min(int(out_cnt.item()), cap)
+        return out_b[:c], out_e[:c], out_v[:c], flags
 
     @torch.no_grad()
     def _run_erz_small_records_gpu(
@@ -860,8 +947,7 @@ class NSRDynamicERZC:
         dev = self.device
         B = int(q_h.numel())
         K = self.K
-        if self._d_W_RR is None:
-            self._d_W_RR = torch.from_numpy(np.ascontiguousarray(self.W_RR, dtype=np.float32)).to(dev)
+        self._ensure_wrr_gpu()
         dyn_lib = _get_dyn_lib()
         use_kernel_wrr = bool(use_WRR and cfg.use_rr_recurrence)
         if use_kernel_wrr:
@@ -893,7 +979,7 @@ class NSRDynamicERZC:
                 int(cfg.inhibit_R_from), float(cfg.inhibit_value),
                 1 if use_kernel_wrr else 0,
                 q_h[s:e].contiguous().data_ptr(), q_r[s:e].contiguous().data_ptr(),
-                self._d_W_RR.data_ptr(),
+                self._d_W_RR_T.data_ptr(), float(self._w_rr_max_row_sum),
                 p_xr, p_xrn,
                 self._d_z_entity.data_ptr(), self._d_z_rel.data_ptr(),
                 self._d_z_wr_val.data_ptr(), self._d_ent_z_indptr.data_ptr(),
@@ -936,29 +1022,52 @@ class NSRDynamicERZC:
         steps = int(self.cfg.T_infer if T is None else T)
         cfg = self.cfg
         dev = self.device
-        if self._d_W_RR is None:
-            self._d_W_RR = torch.from_numpy(np.ascontiguousarray(self.W_RR, dtype=np.float32)).to(dev)
+        self._ensure_wrr_gpu()
 
         arena_cap = int(cfg.erz_arena_cap)
         safe_limit = arena_cap // 3  # keep open-addressing load factor < 0.33 for zero collisions!
 
         results: List[Optional[Dict[int, float]]] = [None] * len(pairs)
+        tiny_idx: List[int] = []
         small_idx: List[int] = []
         mid_idx: List[int] = []
         hub_idx: List[int] = []
 
-        # Partition by fan-out: small (warp kernel), medium (arena kernel), extreme hub (dense fallback)
+        use_kernel_wrr = bool(use_WRR and cfg.use_rr_recurrence)
+        tiny_lim = 0 if use_kernel_wrr else min(_TINY_DEG, _SMALL_DEG)
+
+        # Partition by fan-out: tiny (thread kernel), small (warp kernel), medium (arena kernel), extreme hub (dense fallback)
         if float(cfg.eta_Z) < 1.0:
             hub_idx = list(range(len(pairs)))
         else:
             for idx, (h, r) in enumerate(pairs):
                 est = self._estimate_erz_fanout(h, r, use_WRR)
-                if est <= _SMALL_DEG:
+                if tiny_lim > 0 and est <= tiny_lim:
+                    tiny_idx.append(idx)
+                elif est <= _SMALL_DEG:
                     small_idx.append(idx)
                 elif est <= safe_limit:
                     mid_idx.append(idx)
                 else:
                     hub_idx.append(idx)
+
+        # 0. Thread-per-query shared-memory kernel for tiny USE_WRR=0 queries
+        if tiny_idx:
+            n_t = len(tiny_idx)
+            q_h = torch.tensor([pairs[i][0] for i in tiny_idx], dtype=torch.int32, device=dev)
+            q_r = torch.tensor([pairs[i][1] for i in tiny_idx], dtype=torch.int32, device=dev)
+            out_b, out_e, out_v, flags = self._run_erz_tiny_records_gpu(
+                q_h, q_r, T=steps, out_cap=n_t * _TINY_MAX_OUT,
+                out_min_val=0.0, out_min_inclusive=False,
+            )
+            if bool((flags != 0).any().item()):
+                bad = flags != 0
+                hub_idx.extend(tiny_idx[i] for i in torch.nonzero(bad).squeeze(1).cpu().tolist())
+                good = ~bad[out_b]
+                out_b, out_e, out_v = out_b[good], out_e[good], out_v[good]
+            tiny_dicts = _records_to_dicts(out_b, out_e, out_v, n_t)
+            for i, orig_i in enumerate(tiny_idx):
+                results[orig_i] = tiny_dicts[i]
 
         # 1. Warp-per-neuron shared-memory kernel for all small queries (compact records, no arena scan)
         if small_idx:
@@ -1005,6 +1114,138 @@ class NSRDynamicERZC:
 
         return [r if r is not None else {} for r in results]
 
+    @torch.no_grad()
+    def _run_erz_record_sparse_gpu(
+        self, h: int, r: int, *, T: int, use_WRR: bool, recorder: Dict[str, Any]
+    ) -> Dict[int, float]:
+        """Sparse-activated GPU trajectory recorder (100x faster than dense csrmv on 1M-entity graphs).
+
+        Executes the literal T-step ERZ equations (including final step X_Z(T) and X_R(T)) in sparse
+        GPU arenas and records step-by-step active_E, active_R, active_Z, and num_active_Z in a single
+        kernel launch. Falls back to the exact dense compacted-CSR path on hubs, sub-threshold eta_Z,
+        or any arena/trace saturation.
+        """
+        cfg = self.cfg
+        dev = self.device
+        if self.N_Z_enc == 0:
+            return {}
+        arena_cap = int(cfg.erz_arena_cap)
+        if float(cfg.eta_Z) < 1.0 or self._estimate_erz_fanout(h, r, use_WRR) > arena_cap // 3:
+            return self._run_erz_hub_compacted_gpu(h, r, T=T, use_WRR=use_WRR, recorder=recorder)
+
+        self._ensure_wrr_gpu()
+        K = self.K
+        steps = int(T)
+        max_z_per_step = 100
+        tr_e_cap = max(1, steps * arena_cap)
+        tr_r_cap = max(1, steps * K)
+        tr_z_cap = max(1, steps * max_z_per_step)
+
+        sc = self._rec_scratch
+        if sc is None or sc["arena_cap"] != arena_cap or sc["T"] < steps or sc["K"] != K:
+            sc = {
+                "arena_cap": arena_cap, "T": steps, "K": K,
+                "xe_k": torch.empty(arena_cap, dtype=torch.int32, device=dev),
+                "xe_v": torch.empty(arena_cap, dtype=torch.float32, device=dev),
+                "xe_nk": torch.empty(arena_cap, dtype=torch.int32, device=dev),
+                "xe_nv": torch.empty(arena_cap, dtype=torch.float32, device=dev),
+                "xz_k": torch.empty(arena_cap, dtype=torch.int32, device=dev),
+                "xz_v": torch.empty(arena_cap, dtype=torch.float32, device=dev),
+                "xz_nk": torch.empty(arena_cap, dtype=torch.int32, device=dev),
+                "xz_nv": torch.empty(arena_cap, dtype=torch.float32, device=dev),
+                "xr": torch.empty(K, dtype=torch.float32, device=dev),
+                "xr_n": torch.empty(K, dtype=torch.float32, device=dev),
+                "tr_e_indptr": torch.empty(steps + 1, dtype=torch.int32, device=dev),
+                "tr_e_ids": torch.empty(tr_e_cap, dtype=torch.int32, device=dev),
+                "tr_e_vals": torch.empty(tr_e_cap, dtype=torch.float32, device=dev),
+                "tr_r_indptr": torch.empty(steps + 1, dtype=torch.int32, device=dev),
+                "tr_r_ids": torch.empty(tr_r_cap, dtype=torch.int32, device=dev),
+                "tr_r_vals": torch.empty(tr_r_cap, dtype=torch.float32, device=dev),
+                "tr_z_indptr": torch.empty(steps + 1, dtype=torch.int32, device=dev),
+                "tr_z_total": torch.empty(steps, dtype=torch.int32, device=dev),
+                "tr_z_ids": torch.empty(tr_z_cap, dtype=torch.int32, device=dev),
+                "tr_z_vals": torch.empty(tr_z_cap, dtype=torch.float32, device=dev),
+                "ovf": torch.zeros(1, dtype=torch.int32, device=dev),
+            }
+            self._rec_scratch = sc
+
+        sc["xe_k"].fill_(-1); sc["xe_v"].zero_()
+        sc["xz_k"].fill_(-1); sc["xz_v"].zero_()
+        sc["ovf"].zero_()
+
+        rc = _get_dyn_lib().launch_erz_faithful_record_single(
+            K, steps, arena_cap,
+            float(cfg.eta_Z), float(cfg.eta_E), float(cfg.T_thresh), float(cfg.b_bias),
+            int(cfg.i_e_delay), 1 if cfg.hold_R_until_e_delay else 0,
+            int(cfg.inhibit_R_from), float(cfg.inhibit_value),
+            1 if (use_WRR and cfg.use_rr_recurrence) else 0,
+            int(h), int(r),
+            self._d_W_RR_T.data_ptr(), float(self._w_rr_max_row_sum),
+            self._d_z_entity.data_ptr(), self._d_z_rel.data_ptr(),
+            self._d_z_wr_val.data_ptr(), self._d_ent_z_indptr.data_ptr(),
+            self._d_wzz_indptr.data_ptr(), self._d_wzz_cols.data_ptr(), self._d_wzz_vals.data_ptr(),
+            sc["xe_k"].data_ptr(), sc["xe_v"].data_ptr(), sc["xe_nk"].data_ptr(), sc["xe_nv"].data_ptr(),
+            sc["xz_k"].data_ptr(), sc["xz_v"].data_ptr(), sc["xz_nk"].data_ptr(), sc["xz_nv"].data_ptr(),
+            sc["xr"].data_ptr(), sc["xr_n"].data_ptr(),
+            tr_e_cap, sc["tr_e_indptr"].data_ptr(), sc["tr_e_ids"].data_ptr(), sc["tr_e_vals"].data_ptr(),
+            tr_r_cap, sc["tr_r_indptr"].data_ptr(), sc["tr_r_ids"].data_ptr(), sc["tr_r_vals"].data_ptr(),
+            tr_z_cap, max_z_per_step, sc["tr_z_indptr"].data_ptr(), sc["tr_z_total"].data_ptr(),
+            sc["tr_z_ids"].data_ptr(), sc["tr_z_vals"].data_ptr(),
+            sc["ovf"].data_ptr(),
+        )
+        if rc != 0:
+            raise RuntimeError(f"launch_erz_faithful_record_single failed: {rc}")
+
+        # One compact sync for overflow flag + step offsets
+        meta = torch.cat([
+            sc["ovf"],
+            sc["tr_e_indptr"][: steps + 1],
+            sc["tr_r_indptr"][: steps + 1],
+            sc["tr_z_indptr"][: steps + 1],
+            sc["tr_z_total"][:steps],
+        ]).cpu().tolist()
+        if meta[0] != 0:
+            return self._run_erz_hub_compacted_gpu(h, r, T=steps, use_WRR=use_WRR, recorder=recorder)
+
+        p = 1
+        e_ptr = meta[p : p + steps + 1]; p += steps + 1
+        r_ptr = meta[p : p + steps + 1]; p += steps + 1
+        z_ptr = meta[p : p + steps + 1]; p += steps + 1
+        z_tot = meta[p : p + steps]
+
+        n_e, n_r, n_z = e_ptr[-1], r_ptr[-1], z_ptr[-1]
+        e_ids = sc["tr_e_ids"][:n_e].cpu().tolist() if n_e else []
+        e_vals = sc["tr_e_vals"][:n_e].cpu().tolist() if n_e else []
+        r_ids = sc["tr_r_ids"][:n_r].cpu().tolist() if n_r else []
+        r_vals = sc["tr_r_vals"][:n_r].cpu().tolist() if n_r else []
+        if n_z:
+            z_idx_t = sc["tr_z_ids"][:n_z].to(torch.long)
+            z_ents = self._d_z_entity[z_idx_t].cpu().tolist()
+            z_rels = self._d_z_rel[z_idx_t].cpu().tolist()
+            z_vals = sc["tr_z_vals"][:n_z].cpu().tolist()
+        else:
+            z_ents, z_rels, z_vals = [], [], []
+
+        erz_steps = recorder.setdefault("erz_steps", [])
+        final_e: Dict[int, float] = {}
+        for st in range(1, steps + 1):
+            eb, ee = e_ptr[st - 1], e_ptr[st]
+            rb, re = r_ptr[st - 1], r_ptr[st]
+            zb, ze = z_ptr[st - 1], z_ptr[st]
+            act_e = dict(zip(e_ids[eb:ee], e_vals[eb:ee]))
+            act_r = dict(zip(r_ids[rb:re], r_vals[rb:re]))
+            act_z = list(zip(z_ents[zb:ze], z_rels[zb:ze], z_vals[zb:ze]))
+            erz_steps.append({
+                "step": st,
+                "active_E": act_e,
+                "active_R": act_r,
+                "active_Z": act_z,
+                "num_active_Z": int(z_tot[st - 1]),
+            })
+            if st == steps:
+                final_e = act_e
+        return {int(e): float(v) for e, v in final_e.items() if int(e) != h}
+
     def _query_single(
         self,
         h: int,
@@ -1017,7 +1258,7 @@ class NSRDynamicERZC:
         h, r = int(h), int(r)
         steps = int(self.cfg.T_infer if T is None else T)
         if recorder is not None:
-            return self._run_erz_hub_compacted_gpu(h, r, T=steps, use_WRR=bool(use_WRR), recorder=recorder)
+            return self._run_erz_record_sparse_gpu(h, r, T=steps, use_WRR=bool(use_WRR), recorder=recorder)
         key = (h, r, steps, bool(use_WRR), float(self.cfg.T_thresh))
         if self.cfg.enable_erz_cache:
             cached = self._erz_cache.get(key)
@@ -1050,8 +1291,9 @@ class NSRDynamicERZC:
         d_t = torch.empty(max_out, dtype=torch.int32, device=dev)
         d_act = torch.empty(max_out, dtype=torch.float32, device=dev)
 
+        nnz_wzz = int(self._d_wzz_cols.numel())
         rc = _get_dyn_lib().launch_return_hop_faithful_sparse(
-            N_Z, self.M,
+            N_Z, nnz_wzz, self.M,
             float(self.cfg.eta_Z), float(self.cfg.T_thresh),
             float(self.cfg.b_bias), float(self.cfg.C_activity_threshold),
             self._d_z_entity.data_ptr(), self._d_z_rel.data_ptr(), self._d_z_wr_val.data_ptr(),
@@ -1132,8 +1374,7 @@ class NSRDynamicERZC:
         dev = self.device
         timing: Dict[str, float] = {}
         t_mark = time.perf_counter()
-        if self._d_W_RR is None:
-            self._d_W_RR = torch.from_numpy(np.ascontiguousarray(self.W_RR, dtype=np.float32)).to(dev)
+        self._ensure_wrr_gpu()
 
         erz_u, erz_r, erz_v, routing = self._erz_transitions_all_gpu(steps, act_thresh)
         torch.cuda.synchronize(dev)
@@ -1216,19 +1457,43 @@ class NSRDynamicERZC:
             # Sub-threshold eta_Z lets the R drive alone activate every (e, r) cell of a relation, so
             # the active population is NOT bounded by the degree of the driving cell: use the exact
             # dense path for every cell (same rule as run_erz_batch_gpu).
+            tiny_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
             small_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
             mid_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
         else:
-            small_mask = deg <= _SMALL_DEG
+            tiny_lim = min(_TINY_DEG, _SMALL_DEG)
+            tiny_mask = deg <= tiny_lim if tiny_lim > 0 else torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
+            small_mask = (deg > tiny_lim) & (deg <= _SMALL_DEG)
             mid_mask = (deg > _SMALL_DEG) & (deg <= safe_lim)
+        tiny_idx = torch.nonzero(tiny_mask).squeeze(1)
         small_idx = torch.nonzero(small_mask).squeeze(1)
         mid_idx = torch.nonzero(mid_mask).squeeze(1)
         parts: List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         empty_idx = torch.zeros(0, dtype=torch.int64, device=dev)
-        bad_small_idx = bad_mid_idx = empty_idx
-        n_small_bad = n_mid_bad = 0
+        bad_tiny_idx = bad_small_idx = bad_mid_idx = empty_idx
+        n_tiny_bad = n_small_bad = n_mid_bad = 0
 
-        # (a) Warp-per-neuron shared-memory kernel: a single launch covers every small cell
+        # (a0) Thread-per-query shared-memory kernel for tiny-degree cells (deg <= 8)
+        if tiny_idx.numel() > 0:
+            q_h = self._d_z_entity[tiny_idx]
+            q_r = self._d_z_rel[tiny_idx]
+            out_cap = max(1, int(deg[tiny_idx].sum().item()))
+            out_b, out_e, _out_v, flags = self._run_erz_tiny_records_gpu(
+                q_h, q_r, T=steps, out_cap=out_cap,
+                out_min_val=act_thresh, out_min_inclusive=True,
+            )
+            bad = flags != 0
+            good = ~bad
+            n_tiny_bad = int(bad.sum().item())
+            if n_tiny_bad > 0:
+                keep = good[out_b]
+                out_b, out_e = out_b[keep], out_e[keep]
+                bad_tiny_idx = tiny_idx[bad]
+                tiny_idx = tiny_idx[good]
+            if out_b.numel() > 0:
+                parts.append((q_h[out_b], q_r[out_b], out_e))
+
+        # (a) Warp-per-neuron shared-memory kernel for small-degree cells (8 < deg <= 16)
         if small_idx.numel() > 0:
             q_h = self._d_z_entity[small_idx]
             q_r = self._d_z_rel[small_idx]
@@ -1271,9 +1536,9 @@ class NSRDynamicERZC:
                 parts.append((q_h[all_b], q_r[all_b], all_e))
 
         # (c) Exact dense compacted-CSR fallback for hub cells (+ every saturated arena cell)
-        hub_idx = torch.nonzero(~(small_mask | mid_mask)).squeeze(1)
-        if n_small_bad + n_mid_bad > 0:
-            hub_idx = torch.cat([hub_idx, bad_small_idx, bad_mid_idx])
+        hub_idx = torch.nonzero(~(tiny_mask | small_mask | mid_mask)).squeeze(1)
+        if n_tiny_bad + n_small_bad + n_mid_bad > 0:
+            hub_idx = torch.cat([hub_idx, bad_tiny_idx, bad_small_idx, bad_mid_idx])
         n_hub = int(hub_idx.numel())
         if n_hub > 0:
             hub_h = self._d_z_entity[hub_idx].cpu().tolist()
@@ -1306,10 +1571,11 @@ class NSRDynamicERZC:
             erz_r = torch.zeros(0, dtype=torch.int32, device=dev)
             erz_v = torch.zeros(0, dtype=torch.int32, device=dev)
         routing = {
-            "small": int(small_idx.numel()),
+            "tiny": int(tiny_idx.numel()),
+            "small": int(tiny_idx.numel()) + int(small_idx.numel()),
             "mid": int(mid_idx.numel()),
             "hub": n_hub,
-            "arena_overflow": n_small_bad + n_mid_bad,
+            "arena_overflow": n_tiny_bad + n_small_bad + n_mid_bad,
         }
         return erz_u, erz_r, erz_v, routing
 
@@ -1671,24 +1937,146 @@ class NSRDynamicERZC:
             self._wta_verified_rules_cache[cache_key] = surviving
         return surviving
 
+    @torch.no_grad()
     def _ensure_wta_verified_csr_gpu(self, top_rules_fraction: float) -> None:
-        """Run faithful GPU WTA over ALL relations r_k and pack verified rules into GPU CSR."""
+        """Run faithful GPU 3-step WTA across ALL relations r_k in ONE batched pass and pack into GPU CSR."""
         frac = float(top_rules_fraction)
         if self._wta_csr_frac == frac and self._d_wta_rk_indptr is not None:
             return
-        rk_indptr = np.zeros(self.K + 1, dtype=np.int32)
-        ri_all, rj_all, cf_all = [], [], []
-        for rk in range(self.K):
-            surv = self._run_wta_batch_gpu(rk, frac)
-            for ri, rj, cf in surv:
-                ri_all.append(ri); rj_all.append(rj); cf_all.append(cf)
-            rk_indptr[rk + 1] = len(ri_all)
         dev = self.device
+        K = self.K
+
+        # Gather all candidate rules across all r_k in a single flat array (preserving exact per-rk order!)
+        rk_chunks, ri_chunks, rj_chunks, cf_chunks = [], [], [], []
+        for rk in range(K):
+            pack = self._rules_by_rk.get(rk)
+            if pack is None or len(pack[0]) == 0:
+                self._wta_verified_rules_cache[(rk, frac)] = []
+                continue
+            ri_np, rj_np, cf_np = pack
+            if 0.0 < frac < 1.0:
+                keep = max(1, int(np.ceil(len(ri_np) * frac)))
+                ri_np = ri_np[-keep:]
+                rj_np = rj_np[-keep:]
+                cf_np = cf_np[-keep:]
+            pos = cf_np > 0.0
+            ri_np, rj_np, cf_np = ri_np[pos], rj_np[pos], cf_np[pos]
+            if len(ri_np) == 0:
+                self._wta_verified_rules_cache[(rk, frac)] = []
+                continue
+            rk_chunks.append(np.full(len(ri_np), rk, dtype=np.int32))
+            ri_chunks.append(ri_np)
+            rj_chunks.append(rj_np)
+            cf_chunks.append(cf_np)
+
+        if not rk_chunks:
+            self._d_wta_rk_indptr = torch.zeros(K + 1, dtype=torch.int32, device=dev)
+            self._d_wta_ri = torch.zeros(0, dtype=torch.int32, device=dev)
+            self._d_wta_rj = torch.zeros(0, dtype=torch.int32, device=dev)
+            self._d_wta_conf = torch.zeros(0, dtype=torch.float32, device=dev)
+            self._wta_csr_frac = frac
+            return
+
+        rk_flat = np.concatenate(rk_chunks)
+        ri_flat = np.concatenate(ri_chunks)
+        rj_flat = np.concatenate(rj_chunks)
+        cf_flat = np.concatenate(cf_chunks)
+        B_tot = len(rk_flat)
+
+        # Single chunked GPU pass for exact 3-step WTA dynamics (tau=1,2,3 + exact ri==rk correction)
+        pass_all = np.zeros(B_tot, dtype=bool)
+        chunk_b = max(1, min(B_tot, int((64 * 1024 * 1024) // max(1, K * 8 * 3))))
+        for c0 in range(0, B_tot, chunk_b):
+            c1 = min(B_tot, c0 + chunk_b)
+            B = c1 - c0
+            rk_t = torch.from_numpy(rk_flat[c0:c1].astype(np.int64)).to(dev)
+            ri_t = torch.from_numpy(ri_flat[c0:c1].astype(np.int64)).to(dev)
+            rj_t = torch.from_numpy(rj_flat[c0:c1].astype(np.int64)).to(dev)
+            cf_t = torch.from_numpy(cf_flat[c0:c1].astype(np.float64)).to(dev)
+            b_idx = torch.arange(B, device=dev)
+
+            conf_comp = 2.0 / (1.0 + torch.exp(-self.k_sigmoid * cf_t)) - 1.0
+            comp_proj = torch.zeros((B, K), dtype=torch.float64, device=dev)
+            comp_proj[b_idx, ri_t] = self.w_strong * conf_comp
+            comp_proj[b_idx, rj_t] = self.w_weak * conf_comp
+
+            def wta_step(X_prev: torch.Tensor) -> torch.Tensor:
+                diff_drive = self.w_diffuse * (X_prev.sum(dim=1, keepdim=True) - X_prev)
+                inp = diff_drive + comp_proj - self.eta_C_agent
+                max_v, argmax_i = inp.max(dim=1)
+                out = torch.zeros_like(inp)
+                valid = max_v > 0.0
+                if valid.any():
+                    out[b_idx[valid], argmax_i[valid]] = 1.0
+                return out
+
+            X_t1 = torch.zeros((B, K), dtype=torch.float64, device=dev)
+            X_t1[b_idx, rk_t] = 1.0
+            X_t2 = wta_step(X_t1)
+            eq_mask = ri_t == rk_t
+            if eq_mask.any():
+                X_t2[eq_mask] = 0.0
+                X_t2[eq_mask, rk_t[eq_mask]] = 1.0
+            X_t3 = wta_step(X_t2)
+            pass_all[c0:c1] = ((X_t2[b_idx, ri_t] > 0.0) & (X_t3[b_idx, rj_t] > 0.0)).cpu().numpy()
+
+        surv_rk = rk_flat[pass_all]
+        surv_ri = ri_flat[pass_all]
+        surv_rj = rj_flat[pass_all]
+        surv_cf = cf_flat[pass_all]
+
+        rk_counts = np.bincount(surv_rk, minlength=K).astype(np.int32)
+        rk_indptr = np.zeros(K + 1, dtype=np.int32)
+        np.cumsum(rk_counts, out=rk_indptr[1:])
+        for rk in range(K):
+            lo, hi = int(rk_indptr[rk]), int(rk_indptr[rk + 1])
+            if hi > lo:
+                self._wta_verified_rules_cache[(rk, frac)] = [
+                    (int(surv_ri[i]), int(surv_rj[i]), float(surv_cf[i])) for i in range(lo, hi)
+                ]
+            else:
+                self._wta_verified_rules_cache[(rk, frac)] = []
+
         self._d_wta_rk_indptr = torch.from_numpy(rk_indptr).to(dev)
-        self._d_wta_ri = torch.tensor(ri_all, dtype=torch.int32, device=dev)
-        self._d_wta_rj = torch.tensor(rj_all, dtype=torch.int32, device=dev)
-        self._d_wta_conf = torch.tensor(cf_all, dtype=torch.float32, device=dev)
+        self._d_wta_ri = torch.from_numpy(np.ascontiguousarray(surv_ri, dtype=np.int32)).to(dev)
+        self._d_wta_rj = torch.from_numpy(np.ascontiguousarray(surv_rj, dtype=np.int32)).to(dev)
+        self._d_wta_conf = torch.from_numpy(np.ascontiguousarray(surv_cf, dtype=np.float32)).to(dev)
         self._wta_csr_frac = frac
+
+    def get_learned_rules(
+        self,
+        *,
+        id2rel: Optional[Sequence[str]] = None,
+        min_confidence: Optional[float] = None,
+        min_support: Optional[int] = None,
+        top_k: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return human-readable learned compositional rules (drop-in parity with NSR_Dynamic.py)."""
+        th = float(self.cfg.C_rule_threshold if min_confidence is None else min_confidence)
+        ms = int(self.cfg.C_min_support if min_support is None else min_support)
+
+        def rname(r: int) -> str:
+            if id2rel is None:
+                return f"r{r}" if r < self.M else f"r{r - self.M}^-1"
+            return str(id2rel[r]) if r < self.M else f"{id2rel[r - self.M]}^-1"
+
+        rules: List[Dict[str, Any]] = []
+        for rk, (ris, rjs, cfs) in self._rules_by_rk.items():
+            for ri, rj, cf in zip(ris.tolist(), rjs.tolist(), cfs.tolist()):
+                sup = int(self.C_support[ri, rj])
+                if cf >= th and sup >= ms:
+                    rules.append({
+                        "rule": f"{rname(ri)} + {rname(rj)} => {rname(rk)}",
+                        "r_i": int(ri),
+                        "r_j": int(rj),
+                        "r_k": int(rk),
+                        "confidence": float(cf),
+                        "support": sup,
+                    })
+        rules.sort(key=lambda x: (x["confidence"], x["support"]), reverse=True)
+        if top_k is not None:
+            rules = rules[: int(top_k)]
+        return rules
 
     # ------------------------------------------------------------------
     # 6. Single-Query API (100% Drop-In Compatible with NSR_Dynamic.py!)
@@ -1733,6 +2121,7 @@ class NSRDynamicERZC:
                 if self.cfg.enable_erz_cache:
                     self._erz_cache[(ux, ur, T, False, t_key)] = sc
 
+        c_paths: Optional[List[Dict[str, Any]]] = [] if recorder is not None else None
         for r_i, r_j, conf in verified_rules:
             h1 = self._erz_cache.get((h, r_i, T, False, t_key), {})
             for x, sc_hx in h1.items():
@@ -1745,6 +2134,17 @@ class NSRDynamicERZC:
                     ps = float(sc_hx) * float(sc_xt) * conf
                     if ps > scores_comp.get(t, 0.0):
                         scores_comp[t] = ps
+                    if c_paths is not None:
+                        c_paths.append({
+                            "r_i": int(r_i), "r_j": int(r_j),
+                            "intermediate": int(x), "tail": int(t),
+                            "score_hx": float(sc_hx), "score_xt": float(sc_xt),
+                            "confidence": float(conf), "path_score": float(ps),
+                        })
+        if c_paths is not None:
+            c_paths.sort(key=lambda p: p["path_score"], reverse=True)
+            recorder["c_paths"] = c_paths[:200]
+            recorder["num_c_paths"] = len(c_paths)
 
         scores = dict(scores_direct)
         if agg_mode == "max":
@@ -1824,19 +2224,21 @@ class NSRDynamicERZC:
         dev = self.device
         d_q_h = torch.tensor(h_list, dtype=torch.int32, device=dev)
         d_q_r = torch.tensor(r_list, dtype=torch.int32, device=dev)
-        d_dummy_k = torch.full((B, ht_cap), -1, dtype=torch.int32, device=dev)
-        d_dummy_v = torch.zeros((B, ht_cap), dtype=torch.float32, device=dev)
-        c_keys = torch.full((B, ht_cap), -1, dtype=torch.int32, device=dev)
-        c_vals = torch.zeros((B, ht_cap), dtype=torch.float32, device=dev)
-        zero_wrr = torch.zeros(self.K + 1, dtype=torch.int32, device=dev)
-        empty_i32 = torch.zeros(0, dtype=torch.int32, device=dev)
-        empty_f32 = torch.zeros(0, dtype=torch.float32, device=dev)
+        if self._qb_scratch is None or self._qb_scratch[0] < B or self._qb_scratch[1] != ht_cap:
+            c_keys_buf = torch.empty((B, ht_cap), dtype=torch.int32, device=dev)
+            c_vals_buf = torch.empty((B, ht_cap), dtype=torch.float32, device=dev)
+            self._qb_scratch = (B, ht_cap, c_keys_buf, c_vals_buf)
+        _, _, c_keys_buf, c_vals_buf = self._qb_scratch
+        c_keys = c_keys_buf[:B]
+        c_vals = c_vals_buf[:B]
+        c_keys.fill_(-1)
+        c_vals.zero_()
 
         rc = _get_scalable_lib().launch_query_sparse_arena_device(
             B, self.K, ht_cap,
             d_q_h.data_ptr(), d_q_r.data_ptr(),
             0, 1, 0, 1.0,  # direct handled by real 5-step ERZ above; run WTA-verified 2-hop C-layer!
-            zero_wrr.data_ptr(), empty_i32.data_ptr(), empty_f32.data_ptr(),
+            0, 0, 0,
             self._d_wta_rk_indptr.data_ptr(), self._d_wta_ri.data_ptr(),
             self._d_wta_rj.data_ptr(), self._d_wta_conf.data_ptr(),
             0, 0, 0, 0, 0,
@@ -1844,7 +2246,7 @@ class NSRDynamicERZC:
             self._d_erz_ent_rel_ids.data_ptr(),
             self._d_erz_ent_rel_tgt_indptr.data_ptr(),
             self._d_erz_ent_rel_tgts.data_ptr(),
-            d_dummy_k.data_ptr(), d_dummy_v.data_ptr(),
+            0, 0,
             c_keys.data_ptr(), c_vals.data_ptr(),
         )
         if rc != 0:

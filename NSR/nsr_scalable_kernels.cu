@@ -160,10 +160,21 @@ __device__ __forceinline__ void ht_update_max(
 ) {
     uint32_t slot = hash_ent(ent, cap_mask);
     for (uint32_t probe = 0; probe <= cap_mask; ++probe) {
-        int32_t prev = atomicCAS(&keys[slot], -1, ent);
-        if (prev == -1 || prev == ent) {
-            atomicMaxNonNegFloat(&vals[slot], score);
+        int32_t cur = keys[slot];
+        if (cur == ent) {
+            if (vals[slot] < score) {
+                atomicMaxNonNegFloat(&vals[slot], score);
+            }
             return;
+        }
+        if (cur == -1) {
+            int32_t prev = atomicCAS(&keys[slot], -1, ent);
+            if (prev == -1 || prev == ent) {
+                if (vals[slot] < score) {
+                    atomicMaxNonNegFloat(&vals[slot], score);
+                }
+                return;
+            }
         }
         slot = (slot + 1) & cap_mask;
         if (probe > 128) return; // safety cap under extreme saturation
@@ -187,6 +198,28 @@ __device__ __forceinline__ bool lookup_ent_rel_range(
     const int32_t slot = rb + pos;
     out_beg = ent_rel_tgt_indptr[slot];
     out_end = ent_rel_tgt_indptr[slot + 1];
+    return out_beg < out_end;
+}
+
+__device__ __forceinline__ bool lookup_ent_rel_range_warp(
+    int32_t lane,
+    int32_t u,
+    int32_t r,
+    const int32_t* __restrict__ ent_rel_indptr,
+    const int32_t* __restrict__ ent_rel_ids,
+    const int32_t* __restrict__ ent_rel_tgt_indptr,
+    int32_t& out_beg,
+    int32_t& out_end
+) {
+    int32_t b = 0, e = 0;
+    if (lane == 0) {
+        if (!lookup_ent_rel_range(u, r, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, b, e)) {
+            b = 0;
+            e = 0;
+        }
+    }
+    out_beg = __shfl_sync(0xFFFFFFFFu, b, 0);
+    out_end = __shfl_sync(0xFFFFFFFFu, e, 0);
     return out_beg < out_end;
 }
 
@@ -221,7 +254,8 @@ __global__ void query_sparse_arena_kernel(
     const int32_t* __restrict__ ent_rel_tgt_indptr,
     const int32_t* __restrict__ ent_rel_tgts,
     // Separate direct and comp hash tables of size B * ht_cap
-    // Pre-initialized: keys = -1, vals = 0.0f
+    // Pre-initialized: keys = -1, vals = 0.0f.
+    // direct_keys/direct_vals may be nullptr when direct/W_RR was already evaluated by ERZ.
     int32_t* __restrict__ direct_keys,
     float* __restrict__ direct_vals,
     int32_t* __restrict__ comp_keys,
@@ -232,18 +266,24 @@ __global__ void query_sparse_arena_kernel(
 
     const uint32_t cap_mask = ht_cap - 1;
     const size_t base = (size_t)b * (size_t)ht_cap;
-    int32_t* d_keys = direct_keys + base;
-    float* d_vals = direct_vals + base;
     int32_t* c_keys = comp_keys + base;
     float* c_vals = comp_vals + base;
 
     const int32_t h = q_h[b];
     const int32_t rk = q_r[b];
 
-    // 1. Direct + W_RR
-    {
+    const int32_t warp_in_block = threadIdx.x >> 5;
+    const int32_t lane = threadIdx.x & 31;
+    const int32_t num_warps = blockDim.x >> 5;
+    const int32_t global_warp = (int32_t)blockIdx.y * num_warps + warp_in_block;
+    const int32_t total_warps = (int32_t)gridDim.y * num_warps;
+
+    // 1. Direct + W_RR (only blockIdx.y == 0, skipped entirely when direct_keys == nullptr)
+    if (blockIdx.y == 0 && direct_keys != nullptr && direct_vals != nullptr) {
+        int32_t* d_keys = direct_keys + base;
+        float* d_vals = direct_vals + base;
         int32_t b0, e0;
-        if (lookup_ent_rel_range(h, rk, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, b0, e0)) {
+        if (lookup_ent_rel_range_warp(lane, h, rk, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, b0, e0)) {
             for (int32_t idx = b0 + threadIdx.x; idx < e0; idx += blockDim.x) {
                 ht_update_max(d_keys, d_vals, cap_mask, ent_rel_tgts[idx], 1.0f);
             }
@@ -255,7 +295,7 @@ __global__ void query_sparse_arena_kernel(
                 const int32_t rp = wrr_rp[wi];
                 const float w = wrr_val[wi];
                 int32_t bp, ep;
-                if (lookup_ent_rel_range(h, rp, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, bp, ep)) {
+                if (lookup_ent_rel_range_warp(lane, h, rp, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, bp, ep)) {
                     for (int32_t idx = bp + threadIdx.x; idx < ep; idx += blockDim.x) {
                         ht_update_max(d_keys, d_vals, cap_mask, ent_rel_tgts[idx], w);
                     }
@@ -264,11 +304,7 @@ __global__ void query_sparse_arena_kernel(
         }
     }
 
-    const int32_t warp_in_block = threadIdx.x >> 5;
-    const int32_t lane = threadIdx.x & 31;
-    const int32_t num_warps = blockDim.x >> 5;
-
-    // 2. 2-Hop Compositional Rules (warp-cooperative)
+    // 2. 2-Hop Compositional Rules (multi-SM split + warp-parallel intermediate expansion)
     if (use_c2) {
         const int32_t rb_full = rk_r2_indptr[rk];
         const int32_t re = rk_r2_indptr[rk + 1];
@@ -279,21 +315,59 @@ __global__ void query_sparse_arena_kernel(
             if (keep < 1) keep = 1;
             if (keep < n_tot) rb = re - keep;
         }
-        for (int32_t r_idx = rb + warp_in_block; r_idx < re; r_idx += num_warps) {
+        for (int32_t r_idx = rb + global_warp; r_idx < re; r_idx += total_warps) {
             int32_t xb, xe;
-            if (!lookup_ent_rel_range(h, r2_ri[r_idx], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, xb, xe))
+            if (!lookup_ent_rel_range_warp(lane, h, r2_ri[r_idx], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, xb, xe))
                 continue;
             const int32_t rj = r2_rj[r_idx];
             const float conf = r2_conf[r_idx];
-            for (int32_t xi = xb; xi < xe; ++xi) {
-                const int32_t x = ent_rel_tgts[xi];
-                int32_t tb, te;
-                if (!lookup_ent_rel_range(x, rj, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, tb, te))
-                    continue;
-                for (int32_t ti = tb + lane; ti < te; ti += 32) {
-                    const int32_t t = ent_rel_tgts[ti];
-                    if (t != h) {
-                        ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+            if (xe - xb < 8) {
+                for (int32_t xi = xb; xi < xe; ++xi) {
+                    const int32_t x = ent_rel_tgts[xi];
+                    int32_t tb, te;
+                    if (!lookup_ent_rel_range_warp(lane, x, rj, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, tb, te))
+                        continue;
+                    for (int32_t ti = tb + lane; ti < te; ti += 32) {
+                        const int32_t t = ent_rel_tgts[ti];
+                        if (t != h) {
+                            ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                        }
+                    }
+                }
+            } else {
+                // 32-wide parallel lookup across intermediate entities x:
+                // heavy x (>= 8 tails) are streamed warp-cooperatively; light x (< 8) run per-lane in parallel.
+                for (int32_t x_base = xb; x_base < xe; x_base += 32) {
+                    const int32_t xi = x_base + lane;
+                    int32_t my_tb = 0, my_te = 0;
+                    if (xi < xe) {
+                        const int32_t x = ent_rel_tgts[xi];
+                        if (!lookup_ent_rel_range(x, rj, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, my_tb, my_te)) {
+                            my_tb = 0;
+                            my_te = 0;
+                        }
+                    }
+                    const int32_t my_deg = my_te - my_tb;
+                    uint32_t heavy_mask = __ballot_sync(0xFFFFFFFFu, my_deg >= 8);
+                    while (heavy_mask) {
+                        const int32_t src_lane = __ffs(heavy_mask) - 1;
+                        heavy_mask &= (heavy_mask - 1u);
+                        const int32_t tb = __shfl_sync(0xFFFFFFFFu, my_tb, src_lane);
+                        const int32_t te = __shfl_sync(0xFFFFFFFFu, my_te, src_lane);
+                        for (int32_t ti = tb + lane; ti < te; ti += 32) {
+                            const int32_t t = ent_rel_tgts[ti];
+                            if (t != h) {
+                                ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                            }
+                        }
+                    }
+                    if (my_deg > 0 && my_deg < 8) {
+                        for (int32_t ti = my_tb; ti < my_te; ++ti) {
+                            const int32_t t = ent_rel_tgts[ti];
+                            if (t != h) {
+                                ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                            }
+                        }
                     }
                 }
             }
@@ -304,9 +378,9 @@ __global__ void query_sparse_arena_kernel(
     if (use_c3 && rk_r3_indptr != nullptr) {
         const int32_t rb = rk_r3_indptr[rk];
         const int32_t re = rk_r3_indptr[rk + 1];
-        for (int32_t r_idx = rb + warp_in_block; r_idx < re; r_idx += num_warps) {
+        for (int32_t r_idx = rb + global_warp; r_idx < re; r_idx += total_warps) {
             int32_t x1b, x1e;
-            if (!lookup_ent_rel_range(h, r3_r1[r_idx], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, x1b, x1e))
+            if (!lookup_ent_rel_range_warp(lane, h, r3_r1[r_idx], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, x1b, x1e))
                 continue;
             const int32_t r2 = r3_r2[r_idx];
             const int32_t r3 = r3_r3[r_idx];
@@ -314,13 +388,13 @@ __global__ void query_sparse_arena_kernel(
             for (int32_t i1 = x1b; i1 < x1e; ++i1) {
                 const int32_t x1 = ent_rel_tgts[i1];
                 int32_t x2b, x2e;
-                if (!lookup_ent_rel_range(x1, r2, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, x2b, x2e))
+                if (!lookup_ent_rel_range_warp(lane, x1, r2, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, x2b, x2e))
                     continue;
                 for (int32_t i2 = x2b; i2 < x2e; ++i2) {
                     const int32_t x2 = ent_rel_tgts[i2];
                     if (x2 == h) continue;
                     int32_t tb, te;
-                    if (!lookup_ent_rel_range(x2, r3, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, tb, te))
+                    if (!lookup_ent_rel_range_warp(lane, x2, r3, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, tb, te))
                         continue;
                     for (int32_t ti = tb + lane; ti < te; ti += 32) {
                         const int32_t t = ent_rel_tgts[ti];
@@ -367,7 +441,14 @@ extern "C" int launch_query_sparse_arena_device(
 ) {
     if (B <= 0) return 0;
     const int threads = 256;
-    query_sparse_arena_kernel<<<B, threads>>>(
+    int split_k = 1;
+    if (use_c2 || use_c3) {
+        if (B <= 64) split_k = 8;
+        else if (B <= 256) split_k = 4;
+        else if (B <= 1024) split_k = 2;
+    }
+    dim3 grid((uint32_t)B, (uint32_t)split_k);
+    query_sparse_arena_kernel<<<grid, threads>>>(
         B, K, ht_cap, d_q_h, d_q_r,
         use_wrr, use_c2, use_c3, top_rules_fraction,
         d_wrr_indptr, d_wrr_rp, d_wrr_val,
