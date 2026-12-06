@@ -2436,3 +2436,241 @@ extern "C" int launch_query_lhop_arena(
     cudaError_t err = cudaGetLastError();
     return (err == cudaSuccess) ? 0 : (int)err;
 }
+
+// ============================================================================
+// 10-11. Pure-GPU CSR Top-K Extraction & Exact Filtered Rank Evaluation Kernels
+//        Zero Python dict construction, zero D2H copy of sparse score rows!
+// ============================================================================
+template <typename T>
+__global__ void csr_row_topk_kernel(
+    int32_t B,
+    int32_t K_top,
+    const int32_t* __restrict__ indptr,
+    const int32_t* __restrict__ entities,
+    const T* __restrict__ scores,
+    int32_t* __restrict__ out_ents, // [B, K_top], padded with -1
+    T* __restrict__ out_scores      // [B, K_top], padded with 0
+) {
+    const int32_t warp = threadIdx.x >> 5;
+    const int32_t lane = threadIdx.x & 31;
+    const int32_t b = blockIdx.x * (blockDim.x >> 5) + warp;
+    if (b >= B) return;
+
+    const int32_t rb = indptr[b];
+    const int32_t re = indptr[b + 1];
+    int32_t* dst_e = out_ents + (int64_t)b * K_top;
+    T*       dst_v = out_scores + (int64_t)b * K_top;
+
+    if (rb >= re) {
+        for (int32_t k = lane; k < K_top; k += 32) {
+            dst_e[k] = -1;
+            dst_v[k] = (T)0;
+        }
+        return;
+    }
+
+    // Strict total order: (score DESC, entity_id ASC) — zero visited array needed!
+    bool has_prev = false;
+    T prev_v = (T)0;
+    int32_t prev_e = -1;
+    int32_t filled = 0;
+
+    for (int32_t k = 0; k < K_top; ++k) {
+        T best_v = (T)-1;
+        int32_t best_e = -1;
+        for (int32_t i = rb + lane; i < re; i += 32) {
+            const T v = scores[i];
+            const int32_t e = entities[i];
+            if (has_prev) {
+                if (v > prev_v || (v == prev_v && e <= prev_e)) continue;
+            }
+            if (best_e < 0 || v > best_v || (v == best_v && e < best_e)) {
+                best_v = v;
+                best_e = e;
+            }
+        }
+        // Warp-level argmax reduction over (best_v DESC, best_e ASC)
+        for (int off = 16; off > 0; off >>= 1) {
+            const T ov = __shfl_down_sync(0xFFFFFFFFu, best_v, off);
+            const int32_t oe = __shfl_down_sync(0xFFFFFFFFu, best_e, off);
+            if (oe >= 0 && (best_e < 0 || ov > best_v || (ov == best_v && oe < best_e))) {
+                best_v = ov;
+                best_e = oe;
+            }
+        }
+        best_v = __shfl_sync(0xFFFFFFFFu, best_v, 0);
+        best_e = __shfl_sync(0xFFFFFFFFu, best_e, 0);
+        if (best_e < 0) break;
+        if (lane == 0) {
+            dst_e[k] = best_e;
+            dst_v[k] = best_v;
+        }
+        has_prev = true;
+        prev_v = best_v;
+        prev_e = best_e;
+        filled = k + 1;
+    }
+    for (int32_t k = filled + lane; k < K_top; k += 32) {
+        dst_e[k] = -1;
+        dst_v[k] = (T)0;
+    }
+}
+
+extern "C" int launch_csr_row_topk_f32(
+    int32_t B,
+    int32_t K_top,
+    const int32_t* d_indptr,
+    const int32_t* d_entities,
+    const float* d_scores,
+    int32_t* d_out_ents,
+    float* d_out_scores
+) {
+    if (B <= 0 || K_top <= 0) return 0;
+    const int warps_per_block = 8;
+    const int blocks = (B + warps_per_block - 1) / warps_per_block;
+    csr_row_topk_kernel<float><<<blocks, 256>>>(
+        B, K_top, d_indptr, d_entities, d_scores, d_out_ents, d_out_scores
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_csr_row_topk_f64(
+    int32_t B,
+    int32_t K_top,
+    const int32_t* d_indptr,
+    const int32_t* d_entities,
+    const double* d_scores,
+    int32_t* d_out_ents,
+    double* d_out_scores
+) {
+    if (B <= 0 || K_top <= 0) return 0;
+    const int warps_per_block = 8;
+    const int blocks = (B + warps_per_block - 1) / warps_per_block;
+    csr_row_topk_kernel<double><<<blocks, 256>>>(
+        B, K_top, d_indptr, d_entities, d_scores, d_out_ents, d_out_scores
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+template <typename T>
+__global__ void eval_filtered_ranks_csr_kernel(
+    int32_t B,
+    int32_t N,
+    const int32_t* __restrict__ q_t,
+    const int32_t* __restrict__ indptr,
+    const int32_t* __restrict__ entities,
+    const T* __restrict__ scores,
+    const int32_t* __restrict__ filt_indptr,
+    const int32_t* __restrict__ filt_ents,
+    double* __restrict__ out_ranks,
+    int32_t* __restrict__ out_cov
+) {
+    const int32_t warp = threadIdx.x >> 5;
+    const int32_t lane = threadIdx.x & 31;
+    const int32_t b = blockIdx.x * (blockDim.x >> 5) + warp;
+    if (b >= B) return;
+
+    const int32_t rb = indptr[b];
+    const int32_t re = indptr[b + 1];
+    const int32_t fb = filt_indptr[b];
+    const int32_t fe = filt_indptr[b + 1];
+    const int32_t flen = fe - fb;
+    const int32_t t = q_t[b];
+
+    T t_score = (T)0;
+    int32_t n_filt_other = 0;
+    if (lane == 0) {
+        if (re > rb) {
+            const int32_t tp = bsearch_i32(entities + rb, re - rb, t);
+            if (tp >= 0) t_score = scores[rb + tp];
+        }
+        const int32_t t_in_f = (flen > 0 && bsearch_i32(filt_ents + fb, flen, t) >= 0) ? 1 : 0;
+        n_filt_other = flen - t_in_f;
+    }
+    t_score = __shfl_sync(0xFFFFFFFFu, t_score, 0);
+    n_filt_other = __shfl_sync(0xFFFFFFFFu, n_filt_other, 0);
+
+    int32_t better = 0;
+    int32_t ties = 0;
+    int32_t pos_other = 0;
+    const bool t_pos = (t_score > (T)0);
+
+    for (int32_t i = rb + lane; i < re; i += 32) {
+        const int32_t e = entities[i];
+        if (e == t) continue;
+        if (flen > 0 && bsearch_i32(filt_ents + fb, flen, e) >= 0) continue;
+        const T v = scores[i];
+        if (t_pos) {
+            if (v > t_score) ++better;
+            else if (v == t_score) ++ties;
+        } else {
+            if (v > (T)0) ++pos_other;
+        }
+    }
+
+    for (int off = 16; off > 0; off >>= 1) {
+        better += __shfl_down_sync(0xFFFFFFFFu, better, off);
+        ties += __shfl_down_sync(0xFFFFFFFFu, ties, off);
+        pos_other += __shfl_down_sync(0xFFFFFFFFu, pos_other, off);
+    }
+
+    if (lane == 0) {
+        double rank;
+        if (t_pos) {
+            rank = 1.0 + (double)better + 0.5 * (double)ties;
+            out_cov[b] = 1;
+        } else {
+            int32_t zero_other = (N - 1 - n_filt_other) - pos_other;
+            if (zero_other < 0) zero_other = 0;
+            rank = 1.0 + (double)pos_other + 0.5 * (double)zero_other;
+            out_cov[b] = 0;
+        }
+        out_ranks[b] = rank;
+    }
+}
+
+extern "C" int launch_eval_filtered_ranks_csr_f32(
+    int32_t B,
+    int32_t N,
+    const int32_t* d_q_t,
+    const int32_t* d_indptr,
+    const int32_t* d_entities,
+    const float* d_scores,
+    const int32_t* d_filt_indptr,
+    const int32_t* d_filt_ents,
+    double* d_out_ranks,
+    int32_t* d_out_cov
+) {
+    if (B <= 0) return 0;
+    const int warps_per_block = 8;
+    const int blocks = (B + warps_per_block - 1) / warps_per_block;
+    eval_filtered_ranks_csr_kernel<float><<<blocks, 256>>>(
+        B, N, d_q_t, d_indptr, d_entities, d_scores, d_filt_indptr, d_filt_ents, d_out_ranks, d_out_cov
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_eval_filtered_ranks_csr_f64(
+    int32_t B,
+    int32_t N,
+    const int32_t* d_q_t,
+    const int32_t* d_indptr,
+    const int32_t* d_entities,
+    const double* d_scores,
+    const int32_t* d_filt_indptr,
+    const int32_t* d_filt_ents,
+    double* d_out_ranks,
+    int32_t* d_out_cov
+) {
+    if (B <= 0) return 0;
+    const int warps_per_block = 8;
+    const int blocks = (B + warps_per_block - 1) / warps_per_block;
+    eval_filtered_ranks_csr_kernel<double><<<blocks, 256>>>(
+        B, N, d_q_t, d_indptr, d_entities, d_scores, d_filt_indptr, d_filt_ents, d_out_ranks, d_out_cov
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}

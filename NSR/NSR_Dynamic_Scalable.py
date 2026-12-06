@@ -243,6 +243,26 @@ def _get_dyn_lib() -> ctypes.CDLL:
     ]
     lib.launch_query_lhop_arena.restype = ctypes.c_int
 
+    lib.launch_csr_row_topk_f32.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, vp, vp, vp, vp, vp,
+    ]
+    lib.launch_csr_row_topk_f32.restype = ctypes.c_int
+
+    lib.launch_csr_row_topk_f64.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, vp, vp, vp, vp, vp,
+    ]
+    lib.launch_csr_row_topk_f64.restype = ctypes.c_int
+
+    lib.launch_eval_filtered_ranks_csr_f32.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, vp, vp, vp, vp, vp, vp, vp, vp,
+    ]
+    lib.launch_eval_filtered_ranks_csr_f32.restype = ctypes.c_int
+
+    lib.launch_eval_filtered_ranks_csr_f64.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, vp, vp, vp, vp, vp, vp, vp, vp,
+    ]
+    lib.launch_eval_filtered_ranks_csr_f64.restype = ctypes.c_int
+
     _DYN_LIB = lib
     return _DYN_LIB
 
@@ -3141,13 +3161,13 @@ class NSRDynamicERZC:
         return self._query_single(int(h), int(r), T=steps, use_WRR=bool(use_WRR), recorder=recorder)
 
     # ------------------------------------------------------------------
-    # 7. Batched GPU Faithful Inference (Real 5-Step ERZ Direct + Real WTA Multi-Hop C-Layer!)
+    # 7. Batched GPU Faithful Inference: Pure-GPU Tensor / Top-K / Eval + Dict Compat APIs
     # ------------------------------------------------------------------
     @torch.no_grad()
-    def query_batch_faithful_gpu(
+    def query_batch_faithful_tensors_gpu(
         self,
-        h_list: Sequence[int],
-        r_list: Sequence[int],
+        h_list: Sequence[int] | torch.Tensor,
+        r_list: Sequence[int] | torch.Tensor,
         *,
         T: Optional[int] = None,
         use_WRR: bool = True,
@@ -3157,33 +3177,61 @@ class NSRDynamicERZC:
         top_rules_fraction: float = 1.0,
         max_hop: Optional[int] = None,
         ht_cap: int = 4096,
-    ) -> List[Dict[int, float]]:
-        """High-throughput batched faithful neural dynamics inference on massive graphs!
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Pure-GPU batched faithful neural dynamics inference returning CSR tensors (zero Python dicts!).
 
-        1. Direct scores: runs REAL 5-step ERZ dynamics (with W_RR) on GPU via
-           ``_run_erz_batch_records_gpu``.
-        2. Compositional scores: runs REAL (L+1)-step GPU WTA dynamics across all
-           active rules for L = 2 .. max_hop, then traverses the REAL ERZ(W_RR=False)
-           neural readout graph in a zero-dense GPU sparse arena!
+        Executes the exact same 5-step ERZ dynamics (with W_RR) + (L+1)-step GPU WTA multi-hop
+        C-layer as ``query_batch_faithful_gpu``, but keeps all outputs on GPU as a CSR tuple:
+          * ``indptr``:   int32[B + 1] — query ``b`` owns slice ``[indptr[b] : indptr[b + 1]]``
+          * ``entities``: int32[NNZ]   — strictly sorted ascending within each query row
+          * ``scores``:   float32[NNZ] (``max``) or float64[NNZ] (``add``)
         """
         if agg_mode not in ("max", "add"):
             raise ValueError("agg_mode must be 'max' or 'add'")
         steps = int(self.cfg.T_infer if T is None else T)
         alpha_val = float(self.cfg.alpha if alpha is None else alpha)
-        B = len(h_list)
-        if B == 0:
-            return []
-
         dev = self.device
-        d_q_h = torch.tensor(h_list, dtype=torch.int32, device=dev)
-        d_q_r = torch.tensor(r_list, dtype=torch.int32, device=dev)
+        out_dtype = torch.float32 if agg_mode == "max" else torch.float64
 
-        # 1. Real 5-step ERZ direct + W_RR dynamics on GPU (kept on GPU as compact records!)
+        if isinstance(h_list, torch.Tensor):
+            d_q_h = h_list.to(device=dev, dtype=torch.int32).contiguous()
+        else:
+            d_q_h = torch.tensor(h_list, dtype=torch.int32, device=dev)
+        if isinstance(r_list, torch.Tensor):
+            d_q_r = r_list.to(device=dev, dtype=torch.int32).contiguous()
+        else:
+            d_q_r = torch.tensor(r_list, dtype=torch.int32, device=dev)
+
+        B = int(d_q_h.numel())
+        if B == 0:
+            return (
+                torch.zeros(1, dtype=torch.int32, device=dev),
+                torch.zeros(0, dtype=torch.int32, device=dev),
+                torch.zeros(0, dtype=out_dtype, device=dev),
+            )
+
+        def _pack_sorted_csr(
+            rb: torch.Tensor, re: torch.Tensor, rv: torch.Tensor, already_sorted: bool = False
+        ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            indptr = torch.zeros(B + 1, dtype=torch.int32, device=dev)
+            if rb.numel() == 0:
+                return indptr, torch.zeros(0, dtype=torch.int32, device=dev), torch.zeros(0, dtype=rv.dtype, device=dev)
+            if not already_sorted:
+                key = (rb.to(torch.int64) << 32) | re.to(torch.int64)
+                ord_k = torch.argsort(key)
+                rb = rb[ord_k]
+                re = re[ord_k]
+                rv = rv[ord_k]
+            torch.cumsum(torch.bincount(rb.to(torch.int64), minlength=B).to(torch.int32), dim=0, out=indptr[1:])
+            return indptr, re.contiguous(), rv.contiguous()
+
+        # 1. Real 5-step ERZ direct + W_RR dynamics on GPU
         dir_b, dir_e, dir_v = self._run_erz_batch_records_gpu(d_q_h, d_q_r, T=steps, use_WRR=use_WRR)
         if not use_C_layer or self._d_erz_ent_rel_indptr is None:
-            return _records_to_dicts(dir_b, dir_e, dir_v, B)
+            dv = dir_v if agg_mode == "max" else dir_v.to(torch.float64)
+            return _pack_sorted_csr(dir_b, dir_e, dv, already_sorted=False)
 
-        # 2. Real (L+1)-step WTA-verified rules executed over REAL ERZ(W_RR=False) readouts in GPU sparse arena!
+        # 2. Real (L+1)-step WTA-verified rules over REAL ERZ(W_RR=False) readouts in GPU sparse arena!
         self._ensure_wta_verified_csr_gpu(top_rules_fraction)
         if self._qb_scratch is None or self._qb_scratch[0] < B or self._qb_scratch[1] != ht_cap:
             c_keys_buf = torch.full((B, ht_cap), -1, dtype=torch.int32, device=dev)
@@ -3201,7 +3249,7 @@ class NSRDynamicERZC:
         rc = _get_scalable_lib().launch_query_sparse_arena_device(
             B, self.K, ht_cap,
             d_q_h.data_ptr(), d_q_r.data_ptr(),
-            0, 1, 0, 1.0,  # direct handled by real 5-step ERZ above; run WTA-verified 2-hop C-layer!
+            0, 1, 0, 1.0,
             0, 0, 0,
             self._d_wta_rk_indptr.data_ptr(), self._d_wta_ri.data_ptr(),
             self._d_wta_rj.data_ptr(), self._d_wta_conf.data_ptr(),
@@ -3257,15 +3305,16 @@ class NSRDynamicERZC:
 
         n_c = int(comp_cnt.item())
         if n_c == 0:
-            return _records_to_dicts(dir_b, dir_e, dir_v, B)
+            dv = dir_v if agg_mode == "max" else dir_v.to(torch.float64)
+            return _pack_sorted_csr(dir_b, dir_e, dv, already_sorted=False)
         c_b = comp_b_buf[:n_c]
         c_e = comp_e_buf[:n_c]
         c_v = comp_v_buf[:n_c]
 
-        # 4. Exact GPU merge of direct ERZ records + compositional C-layer records (zero Python dict.get loop!)
+        # 4. Exact GPU merge of direct ERZ records + compositional C-layer records
         if dir_b.numel() == 0:
             out_v = c_v if agg_mode == "max" else (c_v.to(torch.float64) * alpha_val)
-            return _records_to_dicts(c_b, c_e, out_v, B)
+            return _pack_sorted_csr(c_b, c_e, out_v, already_sorted=False)
 
         all_b = torch.cat([dir_b, c_b])
         all_e = torch.cat([dir_e, c_e])
@@ -3291,4 +3340,216 @@ class NSRDynamicERZC:
                 keep = torch.ones(sk.numel(), dtype=torch.bool, device=dev)
                 keep[1:] = ~dup
                 sb, se, sv = sb[keep], se[keep], sv[keep]
-        return _records_to_dicts(sb, se, sv, B, already_sorted=True)
+        return _pack_sorted_csr(sb, se, sv, already_sorted=True)
+
+    @torch.no_grad()
+    def query_batch_faithful_topk_gpu(
+        self,
+        h_list: Sequence[int] | torch.Tensor,
+        r_list: Sequence[int] | torch.Tensor,
+        *,
+        top_k: int = 10,
+        T: Optional[int] = None,
+        use_WRR: bool = True,
+        use_C_layer: bool = True,
+        agg_mode: str = "max",
+        alpha: Optional[float] = None,
+        top_rules_fraction: float = 1.0,
+        max_hop: Optional[int] = None,
+        ht_cap: int = 4096,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Pure-GPU faithful dynamical Top-K retrieval returning ``(topk_entities, topk_scores)``.
+
+        Both outputs stay on GPU with shape ``(B, top_k)``; rows with fewer than ``top_k`` active
+        candidates are padded with ``(-1, 0.0)``. Deterministic tie-breaking by smaller entity ID.
+        """
+        K_top = int(top_k)
+        if K_top <= 0:
+            raise ValueError("top_k must be positive")
+        indptr, ents, vals = self.query_batch_faithful_tensors_gpu(
+            h_list, r_list,
+            T=T, use_WRR=use_WRR, use_C_layer=use_C_layer,
+            agg_mode=agg_mode, alpha=alpha,
+            top_rules_fraction=top_rules_fraction, max_hop=max_hop, ht_cap=ht_cap,
+        )
+        B = int(indptr.numel()) - 1
+        dev = self.device
+        out_ents = torch.empty((B, K_top), dtype=torch.int32, device=dev)
+        out_vals = torch.empty((B, K_top), dtype=vals.dtype, device=dev)
+        if B == 0:
+            return out_ents, out_vals
+        dyn_lib = _get_dyn_lib()
+        if vals.dtype == torch.float32:
+            rc = dyn_lib.launch_csr_row_topk_f32(
+                B, K_top, indptr.data_ptr(), ents.data_ptr(), vals.data_ptr(),
+                out_ents.data_ptr(), out_vals.data_ptr(),
+            )
+        else:
+            rc = dyn_lib.launch_csr_row_topk_f64(
+                B, K_top, indptr.data_ptr(), ents.data_ptr(), vals.data_ptr(),
+                out_ents.data_ptr(), out_vals.data_ptr(),
+            )
+        if rc != 0:
+            raise RuntimeError(f"launch_csr_row_topk failed: {rc}")
+        return out_ents, out_vals
+
+    @torch.no_grad()
+    def evaluate_filtered_gpu(
+        self,
+        test_triples: np.ndarray | Sequence[Triple],
+        all_true: Mapping[Tuple[int, int], Iterable[int]] | Sequence[np.ndarray] | np.ndarray,
+        *,
+        batch_size: int = 256,
+        T: Optional[int] = None,
+        use_WRR: bool = True,
+        use_C_layer: bool = True,
+        agg_mode: str = "max",
+        alpha: Optional[float] = None,
+        top_rules_fraction: float = 1.0,
+        max_hop: Optional[int] = None,
+        ht_cap: int = 8192,
+    ) -> Dict[str, float]:
+        """Pure-GPU exact filtered link-prediction evaluation (MR, MRR, Hits@1/3/10, TargetCov).
+
+        Computes exact average-tie filtered ranks directly on GPU from the CSR outputs of
+        ``query_batch_faithful_tensors_gpu`` without ever building Python score dicts.
+        """
+        te = np.ascontiguousarray(test_triples, dtype=np.int32)
+        n_test = int(len(te))
+        if n_test == 0:
+            return {"MR": 0.0, "MRR": 0.0, "Hits@1": 0.0, "Hits@3": 0.0, "Hits@10": 0.0, "TargetCov": 0.0, "n_eval": 0, "eval_sec": 0.0}
+
+        # Build sorted filtered-tail map per (h, r) for the queried test triples
+        if isinstance(all_true, Mapping):
+            filt_map = all_true
+        else:
+            if isinstance(all_true, np.ndarray):
+                all_arr = np.ascontiguousarray(all_true, dtype=np.int32)
+            else:
+                all_arr = np.concatenate([np.ascontiguousarray(a, dtype=np.int32) for a in all_true], axis=0)
+            filt_map_d: Dict[Tuple[int, int], List[int]] = {}
+            needed_keys = {(int(h), int(r)) for h, r in zip(te[:, 0].tolist(), te[:, 1].tolist())}
+            for h, r, t in all_arr.tolist():
+                key = (h, r)
+                if key in needed_keys:
+                    filt_map_d.setdefault(key, []).append(t)
+            filt_map = filt_map_d
+
+        # Pack per-query sorted unique filtered tails into flat CSR once before timing GPU eval
+        filt_counts = np.zeros(n_test, dtype=np.int32)
+        filt_chunks: List[np.ndarray] = []
+        cached_sorted: Dict[Tuple[int, int], np.ndarray] = {}
+        for i, (h, r) in enumerate(zip(te[:, 0].tolist(), te[:, 1].tolist())):
+            key = (h, r)
+            arr_f = cached_sorted.get(key)
+            if arr_f is None:
+                raw_f = filt_map.get(key)
+                arr_f = np.unique(np.asarray(list(raw_f), dtype=np.int32)) if raw_f else np.zeros(0, dtype=np.int32)
+                cached_sorted[key] = arr_f
+            filt_counts[i] = len(arr_f)
+            if len(arr_f) > 0:
+                filt_chunks.append(arr_f)
+        filt_indptr_np = np.zeros(n_test + 1, dtype=np.int32)
+        np.cumsum(filt_counts, out=filt_indptr_np[1:])
+        filt_ents_np = np.concatenate(filt_chunks) if filt_chunks else np.zeros(0, dtype=np.int32)
+
+        dev = self.device
+        d_te_h = torch.from_numpy(np.ascontiguousarray(te[:, 0])).to(dev)
+        d_te_r = torch.from_numpy(np.ascontiguousarray(te[:, 1])).to(dev)
+        d_te_t = torch.from_numpy(np.ascontiguousarray(te[:, 2])).to(dev)
+        d_filt_ents = torch.from_numpy(filt_ents_np).to(dev)
+        d_ranks = torch.empty(n_test, dtype=torch.float64, device=dev)
+        d_cov = torch.empty(n_test, dtype=torch.int32, device=dev)
+
+        dyn_lib = _get_dyn_lib()
+        torch.cuda.synchronize(dev)
+        t0 = time.perf_counter()
+        bs = max(1, int(batch_size))
+        for s in range(0, n_test, bs):
+            e = min(n_test, s + bs)
+            B = e - s
+            indptr, ents, vals = self.query_batch_faithful_tensors_gpu(
+                d_te_h[s:e], d_te_r[s:e],
+                T=T, use_WRR=use_WRR, use_C_layer=use_C_layer,
+                agg_mode=agg_mode, alpha=alpha,
+                top_rules_fraction=top_rules_fraction, max_hop=max_hop, ht_cap=ht_cap,
+            )
+            f_off = int(filt_indptr_np[s])
+            f_ip_local = torch.from_numpy(np.ascontiguousarray(filt_indptr_np[s : e + 1] - f_off, dtype=np.int32)).to(dev)
+            p_fe = d_filt_ents[f_off:].data_ptr() if f_off < int(d_filt_ents.numel()) else 0
+            if vals.dtype == torch.float32:
+                rc = dyn_lib.launch_eval_filtered_ranks_csr_f32(
+                    B, self.N, d_te_t[s:e].data_ptr(),
+                    indptr.data_ptr(), ents.data_ptr(), vals.data_ptr(),
+                    f_ip_local.data_ptr(), p_fe,
+                    d_ranks[s:e].data_ptr(), d_cov[s:e].data_ptr(),
+                )
+            else:
+                rc = dyn_lib.launch_eval_filtered_ranks_csr_f64(
+                    B, self.N, d_te_t[s:e].data_ptr(),
+                    indptr.data_ptr(), ents.data_ptr(), vals.data_ptr(),
+                    f_ip_local.data_ptr(), p_fe,
+                    d_ranks[s:e].data_ptr(), d_cov[s:e].data_ptr(),
+                )
+            if rc != 0:
+                raise RuntimeError(f"launch_eval_filtered_ranks_csr failed: {rc}")
+
+        torch.cuda.synchronize(dev)
+        eval_sec = time.perf_counter() - t0
+        mr = float(d_ranks.mean().item())
+        mrr = float((1.0 / d_ranks).mean().item())
+        h1 = float((d_ranks <= 1.0).to(torch.float64).mean().item()) * 100.0
+        h3 = float((d_ranks <= 3.0).to(torch.float64).mean().item()) * 100.0
+        h10 = float((d_ranks <= 10.0).to(torch.float64).mean().item()) * 100.0
+        cov = float(d_cov.to(torch.float64).mean().item()) * 100.0
+        return {
+            "MR": mr,
+            "MRR": mrr,
+            "Hits@1": h1,
+            "Hits@3": h3,
+            "Hits@10": h10,
+            "TargetCov": cov,
+            "n_eval": n_test,
+            "eval_sec": eval_sec,
+        }
+
+    @torch.no_grad()
+    def query_batch_faithful_gpu(
+        self,
+        h_list: Sequence[int],
+        r_list: Sequence[int],
+        *,
+        T: Optional[int] = None,
+        use_WRR: bool = True,
+        use_C_layer: bool = True,
+        agg_mode: str = "max",
+        alpha: Optional[float] = None,
+        top_rules_fraction: float = 1.0,
+        max_hop: Optional[int] = None,
+        ht_cap: int = 4096,
+    ) -> List[Dict[int, float]]:
+        """High-throughput batched faithful neural dynamics inference returning ``List[Dict[int, float]]``.
+
+        Preserves 100% drop-in dictionary API compatibility. Internally delegates to
+        ``query_batch_faithful_tensors_gpu`` and converts the resulting GPU CSR to Python dicts.
+        """
+        B = len(h_list)
+        if B == 0:
+            return []
+        indptr, ents, vals = self.query_batch_faithful_tensors_gpu(
+            h_list, r_list,
+            T=T, use_WRR=use_WRR, use_C_layer=use_C_layer,
+            agg_mode=agg_mode, alpha=alpha,
+            top_rules_fraction=top_rules_fraction, max_hop=max_hop, ht_cap=ht_cap,
+        )
+        out_dicts: List[Dict[int, float]] = [{} for _ in range(B)]
+        if ents.numel() == 0:
+            return out_dicts
+        offs = indptr.cpu().tolist()
+        e_list = ents.cpu().tolist()
+        v_list = vals.cpu().tolist()
+        for i in range(B):
+            lo, hi = offs[i], offs[i + 1]
+            if hi > lo:
+                out_dicts[i] = dict(zip(e_list[lo:hi], v_list[lo:hi]))
+        return out_dicts
