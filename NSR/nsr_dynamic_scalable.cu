@@ -1833,3 +1833,137 @@ extern "C" int launch_erz_faithful_record_single(
     cudaError_t err = cudaGetLastError();
     return (err == cudaSuccess) ? 0 : (int)err;
 }
+
+// ============================================================================
+// 5. Vectorized Batch ERZ Fanout Estimation Kernel (Exact match to _estimate_erz_fanout)
+//    1 thread per query computes the exact active-Z upper bound for routing
+//    (tiny / small / mid / hub) in ~5 us instead of Python searchsorted loops.
+// ============================================================================
+__global__ void estimate_erz_fanout_kernel(
+    int32_t B,
+    const int32_t* __restrict__ q_h,
+    const int32_t* __restrict__ q_r,
+    int32_t use_wrr,
+    const int32_t* __restrict__ wrr_col_indptr,
+    const int32_t* __restrict__ wrr_col_rp,
+    const int32_t* __restrict__ ent_z_indptr,
+    const int32_t* __restrict__ z_rel,
+    const int32_t* __restrict__ z_deg,
+    int32_t* __restrict__ out_est
+) {
+    const int32_t b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b >= B) return;
+    const int32_t h = q_h[b];
+    const int32_t r = q_r[b];
+    const int32_t zb = ent_z_indptr[h];
+    const int32_t ze = ent_z_indptr[h + 1];
+    const int32_t len = ze - zb;
+    int32_t tot = 0;
+    if (len > 0) {
+        const int32_t pos = bsearch_i32(z_rel + zb, len, r);
+        if (pos >= 0) tot += z_deg[zb + pos] + 1;
+        if (use_wrr && wrr_col_indptr != nullptr) {
+            const int32_t wb = wrr_col_indptr[r];
+            const int32_t we = wrr_col_indptr[r + 1];
+            for (int32_t wi = wb; wi < we; ++wi) {
+                const int32_t rp = wrr_col_rp[wi];
+                const int32_t p2 = bsearch_i32(z_rel + zb, len, rp);
+                if (p2 >= 0) tot += z_deg[zb + p2] + 1;
+            }
+        }
+    }
+    out_est[b] = tot;
+}
+
+extern "C" int launch_estimate_erz_fanout(
+    int32_t B,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    int32_t use_wrr,
+    const int32_t* d_wrr_col_indptr,
+    const int32_t* d_wrr_col_rp,
+    const int32_t* d_ent_z_indptr,
+    const int32_t* d_z_rel,
+    const int32_t* d_z_deg,
+    int32_t* d_out_est
+) {
+    if (B <= 0) return 0;
+    const int threads = 256;
+    const int blocks = (B + threads - 1) / threads;
+    estimate_erz_fanout_kernel<<<blocks, threads>>>(
+        B, d_q_h, d_q_r, use_wrr, d_wrr_col_indptr, d_wrr_col_rp,
+        d_ent_z_indptr, d_z_rel, d_z_deg, d_out_est
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+// ============================================================================
+// 6. Warp-Ballot Sparse Hash Arena Compaction + In-Place Dirty-Slot Reset Kernel
+//    1 block (256 threads) per query scans row b of (c_keys, c_vals), emits all
+//    (b, e, v) with k >= 0 && v > 0 using warp-aggregated atomics, and resets
+//    every dirty slot (k >= 0) back to (-1, 0.0f) so the next batch skips memset!
+// ============================================================================
+__global__ void compact_arena_records_kernel(
+    int32_t B,
+    uint32_t ht_cap,
+    int32_t* __restrict__ c_keys,
+    float* __restrict__ c_vals,
+    int32_t* __restrict__ out_b,
+    int32_t* __restrict__ out_e,
+    float* __restrict__ out_v,
+    int32_t* __restrict__ out_cnt
+) {
+    const int32_t b = blockIdx.x;
+    if (b >= B) return;
+    const int32_t lane = threadIdx.x & 31;
+    const size_t base = (size_t)b * (size_t)ht_cap;
+    int32_t* rk = c_keys + base;
+    float*   rv = c_vals + base;
+
+    for (uint32_t idx = threadIdx.x; idx < ht_cap; idx += blockDim.x) {
+        const int32_t k = rk[idx];
+        float v = 0.0f;
+        bool emit = false;
+        if (k >= 0) {
+            v = rv[idx];
+            emit = (v > 0.0f);
+            rk[idx] = -1;
+            rv[idx] = 0.0f;
+        }
+        const uint32_t mask = __ballot_sync(0xFFFFFFFFu, emit);
+        if (mask) {
+            const int32_t tot = __popc(mask);
+            int32_t warp_base = 0;
+            if (lane == 0) {
+                warp_base = atomicAdd(out_cnt, tot);
+            }
+            warp_base = __shfl_sync(0xFFFFFFFFu, warp_base, 0);
+            if (emit) {
+                const uint32_t lower = (1u << lane) - 1u;
+                const int32_t pos = warp_base + __popc(mask & lower);
+                out_b[pos] = b;
+                out_e[pos] = k;
+                out_v[pos] = v;
+            }
+        }
+    }
+}
+
+extern "C" int launch_compact_arena_records(
+    int32_t B,
+    uint32_t ht_cap,
+    int32_t* d_c_keys,
+    float* d_c_vals,
+    int32_t* d_out_b,
+    int32_t* d_out_e,
+    float* d_out_v,
+    int32_t* d_out_cnt
+) {
+    if (B <= 0) return 0;
+    compact_arena_records_kernel<<<B, 256>>>(
+        B, ht_cap, d_c_keys, d_c_vals, d_out_b, d_out_e, d_out_v, d_out_cnt
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}

@@ -93,22 +93,33 @@ def _gpu_lexsort3(
 
 
 def _records_to_dicts(
-    out_b: torch.Tensor, out_e: torch.Tensor, out_v: torch.Tensor, n_queries: int
+    out_b: torch.Tensor,
+    out_e: torch.Tensor,
+    out_v: torch.Tensor,
+    n_queries: int,
+    *,
+    already_sorted: bool = False,
 ) -> List[Dict[int, float]]:
     """Group compact (query, entity, value) GPU records into one dict per query."""
     out_dicts: List[Dict[int, float]] = [{} for _ in range(n_queries)]
     if out_b.numel() == 0:
         return out_dicts
-    order = torch.argsort(out_b)
-    b_sorted = out_b[order].to(torch.int64)
-    e_np = out_e[order].cpu().numpy()
-    v_np = out_v[order].cpu().numpy()
-    counts = torch.bincount(b_sorted, minlength=n_queries).cpu().numpy()
-    offs = np.concatenate([[0], np.cumsum(counts)])
-    for i in range(n_queries):
-        lo, hi = int(offs[i]), int(offs[i + 1])
-        if hi > lo:
-            out_dicts[i] = dict(zip(e_np[lo:hi].tolist(), v_np[lo:hi].tolist()))
+    if not already_sorted:
+        order = torch.argsort(out_b)
+        b_sorted = out_b[order].to(torch.int64)
+        e_list = out_e[order].cpu().tolist()
+        v_list = out_v[order].cpu().tolist()
+    else:
+        b_sorted = out_b.to(torch.int64)
+        e_list = out_e.cpu().tolist()
+        v_list = out_v.cpu().tolist()
+    counts = torch.bincount(b_sorted, minlength=n_queries).cpu().tolist()
+    lo = 0
+    for i, c in enumerate(counts):
+        if c:
+            hi = lo + c
+            out_dicts[i] = dict(zip(e_list[lo:hi], v_list[lo:hi]))
+            lo = hi
     return out_dicts
 
 
@@ -194,6 +205,16 @@ def _get_dyn_lib() -> ctypes.CDLL:
         vp,
     ]
     lib.launch_erz_faithful_record_single.restype = ctypes.c_int
+
+    lib.launch_estimate_erz_fanout.argtypes = [
+        ctypes.c_int32, vp, vp, ctypes.c_int32, vp, vp, vp, vp, vp, vp,
+    ]
+    lib.launch_estimate_erz_fanout.restype = ctypes.c_int
+
+    lib.launch_compact_arena_records.argtypes = [
+        ctypes.c_int32, ctypes.c_uint32, vp, vp, vp, vp, vp, vp,
+    ]
+    lib.launch_compact_arena_records.restype = ctypes.c_int
 
     _DYN_LIB = lib
     return _DYN_LIB
@@ -307,8 +328,11 @@ class NSRDynamicERZC:
         self._d_W_RR: Optional[torch.Tensor] = None
         self._d_W_RR_T: Optional[torch.Tensor] = None
         self._w_rr_max_row_sum: float = 0.0
+        self._d_wrr_col_indptr: Optional[torch.Tensor] = None
+        self._d_wrr_col_rp: Optional[torch.Tensor] = None
+        self._wrr_col_t_th: Optional[float] = None
         self._rec_scratch: Optional[Dict[str, Any]] = None
-        self._qb_scratch: Optional[Tuple[int, int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = None
+        self._qb_scratch: Optional[Tuple[Any, ...]] = None
         self._erz_cache: Dict[Tuple[int, int, int, bool, float], Dict[int, float]] = {}
 
         # C-layer storage: dense when K^3 fits, sparse CSR when K is large (e.g. FB15K-237 / FB15K!)
@@ -597,6 +621,26 @@ class NSRDynamicERZC:
         self._d_W_RR = torch.from_numpy(w32).to(self.device)
         self._d_W_RR_T = self._d_W_RR.t().contiguous()
         self._w_rr_max_row_sum = float(np.abs(w32).sum(axis=1).max()) if w32.size else 0.0
+        self._d_wrr_col_indptr = None
+        self._d_wrr_col_rp = None
+        self._wrr_col_t_th = None
+
+    def _ensure_wrr_col_csr_gpu(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        t_th = float(self.cfg.T_thresh)
+        if self._wrr_col_t_th == t_th and self._d_wrr_col_indptr is not None and self._d_wrr_col_rp is not None:
+            return self._d_wrr_col_indptr, self._d_wrr_col_rp
+        K = self.K
+        # Active rows rp != r where W_RR[rp, r] > 0 and >= T_thresh (exact match to _estimate_erz_fanout)
+        mask = (self.W_RR > 0.0) & (self.W_RR >= t_th)
+        np.fill_diagonal(mask, False)
+        cols, rows = np.nonzero(mask.T)  # grouped by column r ascending
+        counts = np.bincount(cols, minlength=K).astype(np.int32)
+        indptr = np.zeros(K + 1, dtype=np.int32)
+        np.cumsum(counts, out=indptr[1:])
+        self._d_wrr_col_indptr = torch.from_numpy(indptr).to(self.device)
+        self._d_wrr_col_rp = torch.from_numpy(np.ascontiguousarray(rows, dtype=np.int32)).to(self.device)
+        self._wrr_col_t_th = t_th
+        return self._d_wrr_col_indptr, self._d_wrr_col_rp
 
     def _ensure_wrr_gpu(self) -> None:
         if self._d_W_RR is None or self._d_W_RR_T is None:
@@ -1000,6 +1044,147 @@ class NSRDynamicERZC:
         )
 
     @torch.no_grad()
+    def _run_erz_batch_records_gpu(
+        self,
+        q_h_all: torch.Tensor,
+        q_r_all: torch.Tensor,
+        *,
+        T: int,
+        use_WRR: bool,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run literal T-step faithful ERZ dynamics for GPU tensors (q_h_all, q_r_all) and return flat GPU records."""
+        B = int(q_h_all.numel())
+        dev = self.device
+        empty_i32 = torch.zeros(0, dtype=torch.int32, device=dev)
+        empty_f32 = torch.zeros(0, dtype=torch.float32, device=dev)
+        if B == 0 or self.N_Z_enc == 0:
+            return empty_i32, empty_i32, empty_f32
+
+        cfg = self.cfg
+        self._ensure_wrr_gpu()
+        arena_cap = int(cfg.erz_arena_cap)
+        safe_limit = arena_cap // 3
+        use_kernel_wrr = bool(use_WRR and cfg.use_rr_recurrence)
+        tiny_lim = 0 if use_kernel_wrr else min(_TINY_DEG, _SMALL_DEG)
+
+        if float(cfg.eta_Z) < 1.0:
+            tiny_idx = torch.zeros(0, dtype=torch.int64, device=dev)
+            small_idx = torch.zeros(0, dtype=torch.int64, device=dev)
+            mid_idx = torch.zeros(0, dtype=torch.int64, device=dev)
+            hub_idx = torch.arange(B, dtype=torch.int64, device=dev)
+        else:
+            est = torch.empty(B, dtype=torch.int32, device=dev)
+            if use_kernel_wrr:
+                wci, wcr = self._ensure_wrr_col_csr_gpu()
+                p_wci, p_wcr = wci.data_ptr(), wcr.data_ptr()
+            else:
+                p_wci = p_wcr = 0
+            rc = _get_dyn_lib().launch_estimate_erz_fanout(
+                B, q_h_all.data_ptr(), q_r_all.data_ptr(),
+                1 if use_kernel_wrr else 0, p_wci, p_wcr,
+                self._d_ent_z_indptr.data_ptr(), self._d_z_rel.data_ptr(),
+                self._d_z_deg.data_ptr(), est.data_ptr(),
+            )
+            if rc != 0:
+                raise RuntimeError(f"launch_estimate_erz_fanout failed: {rc}")
+            tiny_mask = (est <= tiny_lim) if tiny_lim > 0 else torch.zeros(B, dtype=torch.bool, device=dev)
+            small_mask = (est > tiny_lim) & (est <= _SMALL_DEG)
+            mid_mask = (est > _SMALL_DEG) & (est <= safe_limit)
+            hub_mask = est > safe_limit
+            tiny_idx = torch.nonzero(tiny_mask).squeeze(1)
+            small_idx = torch.nonzero(small_mask).squeeze(1)
+            mid_idx = torch.nonzero(mid_mask).squeeze(1)
+            hub_idx = torch.nonzero(hub_mask).squeeze(1)
+
+        parts_b: List[torch.Tensor] = []
+        parts_e: List[torch.Tensor] = []
+        parts_v: List[torch.Tensor] = []
+        extra_hubs: List[torch.Tensor] = []
+
+        # 0. Thread-per-query shared-memory kernel for tiny USE_WRR=0 queries
+        if tiny_idx.numel() > 0:
+            n_t = int(tiny_idx.numel())
+            qh = q_h_all[tiny_idx]
+            qr = q_r_all[tiny_idx]
+            out_b, out_e, out_v, flags = self._run_erz_tiny_records_gpu(
+                qh, qr, T=T, out_cap=n_t * _TINY_MAX_OUT,
+                out_min_val=0.0, out_min_inclusive=False,
+            )
+            if bool((flags != 0).any().item()):
+                bad = flags != 0
+                extra_hubs.append(tiny_idx[bad])
+                good = ~bad[out_b]
+                out_b, out_e, out_v = out_b[good], out_e[good], out_v[good]
+            if out_b.numel() > 0:
+                parts_b.append(tiny_idx[out_b].to(torch.int32))
+                parts_e.append(out_e)
+                parts_v.append(out_v)
+
+        # 1. Warp-per-neuron shared-memory kernel for small queries
+        if small_idx.numel() > 0:
+            n_s = int(small_idx.numel())
+            qh = q_h_all[small_idx]
+            qr = q_r_all[small_idx]
+            out_b, out_e, out_v, flags = self._run_erz_small_records_gpu(
+                qh, qr, T=T, use_WRR=use_WRR, out_cap=n_s * _SMALL_MAX_OUT,
+                out_min_val=0.0, out_min_inclusive=False,
+            )
+            if bool((flags != 0).any().item()):
+                bad = flags != 0
+                extra_hubs.append(small_idx[bad])
+                good = ~bad[out_b]
+                out_b, out_e, out_v = out_b[good], out_e[good], out_v[good]
+            if out_b.numel() > 0:
+                parts_b.append(small_idx[out_b].to(torch.int32))
+                parts_e.append(out_e)
+                parts_v.append(out_v)
+
+        # 2. Global-arena CUDA ERZ kernel for medium queries
+        if mid_idx.numel() > 0:
+            qh = q_h_all[mid_idx]
+            qr = q_r_all[mid_idx]
+            all_b, all_e, all_v, all_flags = self._run_erz_mid_records_gpu(
+                qh, qr, T=T, use_WRR=use_WRR,
+                out_min_val=0.0, out_min_inclusive=False,
+            )
+            if bool((all_flags != 0).any().item()):
+                bad = all_flags != 0
+                extra_hubs.append(mid_idx[bad])
+                good = ~bad[all_b]
+                all_b, all_e, all_v = all_b[good], all_e[good], all_v[good]
+            if all_b.numel() > 0:
+                parts_b.append(mid_idx[all_b].to(torch.int32))
+                parts_e.append(all_e)
+                parts_v.append(all_v)
+
+        # 3. Batched exact compacted-CSR GPU fallback for extreme hubs (+ saturated queries)
+        if extra_hubs:
+            hub_idx = torch.cat([hub_idx, *extra_hubs]) if hub_idx.numel() > 0 else torch.cat(extra_hubs)
+        if hub_idx.numel() > 0:
+            hh = q_h_all[hub_idx].cpu().tolist()
+            hr = q_r_all[hub_idx].cpu().tolist()
+            hub_res = self._run_erz_hub_compacted_batch_gpu(list(zip(hh, hr)), T=T, use_WRR=use_WRR)
+            h_orig = hub_idx.cpu().tolist()
+            hb_l: List[int] = []
+            he_l: List[int] = []
+            hv_l: List[float] = []
+            for orig_i, sc_dict in zip(h_orig, hub_res):
+                if sc_dict:
+                    hb_l.extend([orig_i] * len(sc_dict))
+                    he_l.extend(sc_dict.keys())
+                    hv_l.extend(sc_dict.values())
+            if hb_l:
+                parts_b.append(torch.tensor(hb_l, dtype=torch.int32, device=dev))
+                parts_e.append(torch.tensor(he_l, dtype=torch.int32, device=dev))
+                parts_v.append(torch.tensor(hv_l, dtype=torch.float32, device=dev))
+
+        if not parts_b:
+            return empty_i32, empty_i32, empty_f32
+        if len(parts_b) == 1:
+            return parts_b[0], parts_e[0], parts_v[0]
+        return torch.cat(parts_b), torch.cat(parts_e), torch.cat(parts_v)
+
+    @torch.no_grad()
     def run_erz_batch_gpu(
         self,
         pairs: Sequence[Tuple[int, int]],
@@ -1009,110 +1194,23 @@ class NSRDynamicERZC:
     ) -> List[Dict[int, float]]:
         """Execute literal T-step faithful ERZ dynamics for a batch of (h, r) queries on GPU.
 
-        Queries are routed by their exact fan-out class; all three paths evaluate the same
+        Queries are routed by their exact fan-out class; all paths evaluate the same
         equations (Paper Eq. 2):
-          * small  (active population <= 16): warp-per-neuron shared-memory kernel
+          * tiny   (deg <= 8, USE_WRR=0):      thread-per-query shared-memory kernel
+          * small  (active population <= 16):  warp-per-neuron shared-memory kernel
           * medium (<= arena_cap // 3):        global-arena kernel (1 block per query)
           * hub    (anything larger):          exact dense compacted-CSR fallback
-        Both arena kernels report saturation; flagged queries are recomputed by the dense
+        All arena kernels report saturation; flagged queries are recomputed by the dense
         fallback, so no result is ever silently truncated.
         """
         if not pairs:
             return []
         steps = int(self.cfg.T_infer if T is None else T)
-        cfg = self.cfg
         dev = self.device
-        self._ensure_wrr_gpu()
-
-        arena_cap = int(cfg.erz_arena_cap)
-        safe_limit = arena_cap // 3  # keep open-addressing load factor < 0.33 for zero collisions!
-
-        results: List[Optional[Dict[int, float]]] = [None] * len(pairs)
-        tiny_idx: List[int] = []
-        small_idx: List[int] = []
-        mid_idx: List[int] = []
-        hub_idx: List[int] = []
-
-        use_kernel_wrr = bool(use_WRR and cfg.use_rr_recurrence)
-        tiny_lim = 0 if use_kernel_wrr else min(_TINY_DEG, _SMALL_DEG)
-
-        # Partition by fan-out: tiny (thread kernel), small (warp kernel), medium (arena kernel), extreme hub (dense fallback)
-        if float(cfg.eta_Z) < 1.0:
-            hub_idx = list(range(len(pairs)))
-        else:
-            for idx, (h, r) in enumerate(pairs):
-                est = self._estimate_erz_fanout(h, r, use_WRR)
-                if tiny_lim > 0 and est <= tiny_lim:
-                    tiny_idx.append(idx)
-                elif est <= _SMALL_DEG:
-                    small_idx.append(idx)
-                elif est <= safe_limit:
-                    mid_idx.append(idx)
-                else:
-                    hub_idx.append(idx)
-
-        # 0. Thread-per-query shared-memory kernel for tiny USE_WRR=0 queries
-        if tiny_idx:
-            n_t = len(tiny_idx)
-            q_h = torch.tensor([pairs[i][0] for i in tiny_idx], dtype=torch.int32, device=dev)
-            q_r = torch.tensor([pairs[i][1] for i in tiny_idx], dtype=torch.int32, device=dev)
-            out_b, out_e, out_v, flags = self._run_erz_tiny_records_gpu(
-                q_h, q_r, T=steps, out_cap=n_t * _TINY_MAX_OUT,
-                out_min_val=0.0, out_min_inclusive=False,
-            )
-            if bool((flags != 0).any().item()):
-                bad = flags != 0
-                hub_idx.extend(tiny_idx[i] for i in torch.nonzero(bad).squeeze(1).cpu().tolist())
-                good = ~bad[out_b]
-                out_b, out_e, out_v = out_b[good], out_e[good], out_v[good]
-            tiny_dicts = _records_to_dicts(out_b, out_e, out_v, n_t)
-            for i, orig_i in enumerate(tiny_idx):
-                results[orig_i] = tiny_dicts[i]
-
-        # 1. Warp-per-neuron shared-memory kernel for all small queries (compact records, no arena scan)
-        if small_idx:
-            n_s = len(small_idx)
-            q_h = torch.tensor([pairs[i][0] for i in small_idx], dtype=torch.int32, device=dev)
-            q_r = torch.tensor([pairs[i][1] for i in small_idx], dtype=torch.int32, device=dev)
-            out_b, out_e, out_v, flags = self._run_erz_small_records_gpu(
-                q_h, q_r, T=steps, use_WRR=use_WRR, out_cap=n_s * _SMALL_MAX_OUT,
-                out_min_val=0.0, out_min_inclusive=False,
-            )
-            if bool((flags != 0).any().item()):
-                bad = flags != 0
-                hub_idx.extend(small_idx[i] for i in torch.nonzero(bad).squeeze(1).cpu().tolist())
-                good = ~bad[out_b]
-                out_b, out_e, out_v = out_b[good], out_e[good], out_v[good]
-            small_dicts = _records_to_dicts(out_b, out_e, out_v, n_s)
-            for i, orig_i in enumerate(small_idx):
-                results[orig_i] = small_dicts[i]
-
-        # 2. Global-arena CUDA ERZ kernel in batches for all medium queries
-        if mid_idx:
-            n_m = len(mid_idx)
-            q_h = torch.tensor([pairs[i][0] for i in mid_idx], dtype=torch.int32, device=dev)
-            q_r = torch.tensor([pairs[i][1] for i in mid_idx], dtype=torch.int32, device=dev)
-            all_b, all_e, all_v, all_flags = self._run_erz_mid_records_gpu(
-                q_h, q_r, T=steps, use_WRR=use_WRR,
-                out_min_val=0.0, out_min_inclusive=False,  # emit every entity with X_E > 0
-            )
-            if bool((all_flags != 0).any().item()):
-                bad = all_flags != 0
-                hub_idx.extend(mid_idx[i] for i in torch.nonzero(bad).squeeze(1).cpu().tolist())
-                good = ~bad[all_b]
-                all_b, all_e, all_v = all_b[good], all_e[good], all_v[good]
-            mid_dicts = _records_to_dicts(all_b, all_e, all_v, n_m)
-            for i, orig_i in enumerate(mid_idx):
-                results[orig_i] = mid_dicts[i]
-
-        # 3. Batched exact compacted-CSR GPU fallback for extreme hubs (and any saturated arena query)
-        if hub_idx:
-            hub_pairs = [pairs[i] for i in hub_idx]
-            hub_res = self._run_erz_hub_compacted_batch_gpu(hub_pairs, T=steps, use_WRR=use_WRR)
-            for orig_i, sc in zip(hub_idx, hub_res):
-                results[orig_i] = sc
-
-        return [r if r is not None else {} for r in results]
+        q_h = torch.tensor([p[0] for p in pairs], dtype=torch.int32, device=dev)
+        q_r = torch.tensor([p[1] for p in pairs], dtype=torch.int32, device=dev)
+        out_b, out_e, out_v = self._run_erz_batch_records_gpu(q_h, q_r, T=steps, use_WRR=use_WRR)
+        return _records_to_dicts(out_b, out_e, out_v, len(pairs))
 
     @torch.no_grad()
     def _run_erz_record_sparse_gpu(
@@ -2208,31 +2306,37 @@ class NSRDynamicERZC:
            active rules, then traverses the REAL ERZ(W_RR=False) neural readout
            graph in a zero-dense GPU sparse arena!
         """
+        if agg_mode not in ("max", "add"):
+            raise ValueError("agg_mode must be 'max' or 'add'")
         steps = int(self.cfg.T_infer if T is None else T)
         alpha_val = float(self.cfg.alpha if alpha is None else alpha)
         B = len(h_list)
         if B == 0:
             return []
 
-        # 1. Real 5-step ERZ direct + W_RR dynamics on GPU
-        direct_dicts = self.run_erz_batch_gpu(list(zip(h_list, r_list)), T=steps, use_WRR=use_WRR)
-        if not use_C_layer or self._d_erz_ent_rel_indptr is None:
-            return direct_dicts
-
-        # 2. Real 3-step WTA-verified rules executed over REAL ERZ(W_RR=False) readouts in GPU sparse arena!
-        self._ensure_wta_verified_csr_gpu(top_rules_fraction)
         dev = self.device
         d_q_h = torch.tensor(h_list, dtype=torch.int32, device=dev)
         d_q_r = torch.tensor(r_list, dtype=torch.int32, device=dev)
+
+        # 1. Real 5-step ERZ direct + W_RR dynamics on GPU (kept on GPU as compact records!)
+        dir_b, dir_e, dir_v = self._run_erz_batch_records_gpu(d_q_h, d_q_r, T=steps, use_WRR=use_WRR)
+        if not use_C_layer or self._d_erz_ent_rel_indptr is None:
+            return _records_to_dicts(dir_b, dir_e, dir_v, B)
+
+        # 2. Real 3-step WTA-verified rules executed over REAL ERZ(W_RR=False) readouts in GPU sparse arena!
+        self._ensure_wta_verified_csr_gpu(top_rules_fraction)
         if self._qb_scratch is None or self._qb_scratch[0] < B or self._qb_scratch[1] != ht_cap:
-            c_keys_buf = torch.empty((B, ht_cap), dtype=torch.int32, device=dev)
-            c_vals_buf = torch.empty((B, ht_cap), dtype=torch.float32, device=dev)
-            self._qb_scratch = (B, ht_cap, c_keys_buf, c_vals_buf)
-        _, _, c_keys_buf, c_vals_buf = self._qb_scratch
+            c_keys_buf = torch.full((B, ht_cap), -1, dtype=torch.int32, device=dev)
+            c_vals_buf = torch.zeros((B, ht_cap), dtype=torch.float32, device=dev)
+            cap_tot = B * ht_cap
+            comp_b_buf = torch.empty(cap_tot, dtype=torch.int32, device=dev)
+            comp_e_buf = torch.empty(cap_tot, dtype=torch.int32, device=dev)
+            comp_v_buf = torch.empty(cap_tot, dtype=torch.float32, device=dev)
+            comp_cnt = torch.zeros(1, dtype=torch.int32, device=dev)
+            self._qb_scratch = (B, ht_cap, c_keys_buf, c_vals_buf, comp_b_buf, comp_e_buf, comp_v_buf, comp_cnt)
+        _, _, c_keys_buf, c_vals_buf, comp_b_buf, comp_e_buf, comp_v_buf, comp_cnt = self._qb_scratch
         c_keys = c_keys_buf[:B]
         c_vals = c_vals_buf[:B]
-        c_keys.fill_(-1)
-        c_vals.zero_()
 
         rc = _get_scalable_lib().launch_query_sparse_arena_device(
             B, self.K, ht_cap,
@@ -2250,23 +2354,57 @@ class NSRDynamicERZC:
             c_keys.data_ptr(), c_vals.data_ptr(),
         )
         if rc != 0:
+            c_keys.fill_(-1)
+            c_vals.zero_()
             raise RuntimeError(f"launch_query_sparse_arena_device failed: {rc}")
 
-        # Compact only occupied slots on GPU
-        nz = torch.nonzero((c_keys >= 0) & (c_vals > 0.0), as_tuple=False)
-        if nz.numel() > 0:
-            bs_l = nz[:, 0].cpu().tolist()
-            es_l = c_keys[nz[:, 0], nz[:, 1]].cpu().tolist()
-            vs_l = c_vals[nz[:, 0], nz[:, 1]].cpu().tolist()
-            if agg_mode == "max":
-                for bi, e_id, sc in zip(bs_l, es_l, vs_l):
-                    d = direct_dicts[bi]
-                    if sc > d.get(e_id, 0.0):
-                        d[e_id] = sc
-            elif agg_mode == "add":
-                for bi, e_id, sc in zip(bs_l, es_l, vs_l):
-                    d = direct_dicts[bi]
-                    d[e_id] = d.get(e_id, 0.0) + alpha_val * sc
-            else:
-                raise ValueError("agg_mode must be 'max' or 'add'")
-        return direct_dicts
+        # 3. Warp-ballot compact occupied C-layer slots AND reset dirty slots to (-1, 0.0) in one pass!
+        comp_cnt.zero_()
+        rc = _get_dyn_lib().launch_compact_arena_records(
+            B, ht_cap,
+            c_keys.data_ptr(), c_vals.data_ptr(),
+            comp_b_buf.data_ptr(), comp_e_buf.data_ptr(), comp_v_buf.data_ptr(),
+            comp_cnt.data_ptr(),
+        )
+        if rc != 0:
+            c_keys.fill_(-1)
+            c_vals.zero_()
+            raise RuntimeError(f"launch_compact_arena_records failed: {rc}")
+
+        n_c = int(comp_cnt.item())
+        if n_c == 0:
+            return _records_to_dicts(dir_b, dir_e, dir_v, B)
+        c_b = comp_b_buf[:n_c]
+        c_e = comp_e_buf[:n_c]
+        c_v = comp_v_buf[:n_c]
+
+        # 4. Exact GPU merge of direct ERZ records + compositional C-layer records (zero Python dict.get loop!)
+        if dir_b.numel() == 0:
+            out_v = c_v if agg_mode == "max" else (c_v.to(torch.float64) * alpha_val)
+            return _records_to_dicts(c_b, c_e, out_v, B)
+
+        all_b = torch.cat([dir_b, c_b])
+        all_e = torch.cat([dir_e, c_e])
+        if agg_mode == "max":
+            all_v = torch.cat([dir_v, c_v])
+        else:
+            all_v = torch.cat([dir_v.to(torch.float64), c_v.to(torch.float64) * alpha_val])
+
+        # Every (b, e) is unique in dir and unique in comp, so multiplicity after sort is at most 2!
+        key = (all_b.to(torch.int64) << 32) | all_e.to(torch.int64)
+        ord_k = torch.argsort(key)
+        sk = key[ord_k]
+        sb = all_b[ord_k]
+        se = all_e[ord_k]
+        sv = all_v[ord_k]
+        if sk.numel() > 1:
+            dup = sk[1:] == sk[:-1]
+            if bool(dup.any().item()):
+                if agg_mode == "max":
+                    sv[:-1] = torch.where(dup, torch.maximum(sv[:-1], sv[1:]), sv[:-1])
+                else:
+                    sv[:-1] = torch.where(dup, sv[:-1] + sv[1:], sv[:-1])
+                keep = torch.ones(sk.numel(), dtype=torch.bool, device=dev)
+                keep[1:] = ~dup
+                sb, se, sv = sb[keep], se[keep], sv[keep]
+        return _records_to_dicts(sb, se, sv, B, already_sorted=True)
