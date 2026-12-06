@@ -33,7 +33,9 @@
   - **时间细胞（`TimeCellPopulation`）**：连续高斯/对数压缩时间感受野 + 无时序稳态细胞 + 非对称前后时序投射 `W_TT_before`；支持区间/时刻查询（`at` / `before` / `after` / `latest`）、`query_time()` 群体向量时间解码，以及 `OVERLAP` / `BEFORE` / `AFTER` 三相时序组合规则 `W_comp_temporal`。
   - **情景绑定（`Episode` / 层 `B`）**：支持超关系限定符（`encode_hyper_relational_facts`、`query_qualifier`、跨跳限定符一致组合推理）与 n-ary 事件级知识（`encode_events`、`query_event` 部分线索模式补全）。
   - **快学慢整合（`sleep_replay_consolidate`）**：海马体单次快学 + 睡眠期优先重放 + 带新皮层惯性（`cls_rule_inertia`）的慢速规则沉淀 + 留一法预测编码稳态缩放，在无标签随机噪声下自动分离真实事实与噪声边并恢复多跳推理精度。
-- **验证脚本**：`verify_dynamic_episodic.py`（6 套件端到端对比与真实 `KINSHIP_1990` 噪声对拍），结果输出至 `Results/verify_dynamic_episodic.json`。
+- **验证与压测脚本**：
+  - `verify_dynamic_episodic.py`（6 套件端到端对比与真实 `KINSHIP_1990` 噪声对拍），结果输出至 `Results/verify_dynamic_episodic.json`；
+  - `stress_test_episodic_robustness.py`（7 套件复杂结构与鲁棒性压测：真实 `Countries` 1,111 边环状图、`KINSHIP_1990` 0%–40% 多随机种子噪声曲线、`KINSHIP_1990_EXTENDED` 14 关系子图、全混合时序+超关系+事件图、时间越界/负时间/Unix 时间戳/对数时间细胞、病态拓扑/空图/自环/高枢纽度、4 时代状态演化与时间戳篡改噪声），结果输出至 `Results/stress_episodic_robustness.json`。
 - **使用**：
   ```python
   from NSR_Dynamic_Episodic import NSREpisodicConfig, NSRDynamicEpisodic
@@ -222,3 +224,4 @@
 | 2026-07-26 | 重构 `Interpretability/Interpre_Results.md`：英文部分专门回应 reviewer 的量化可解释性问题，中文部分记录实验设置与 small audit case；Markdown 数学公式统一使用 `$` / `$$`。 |
 | 2026-07-26 | 精简 `Interpretability/Interpre_Results.md` 的 reviewer-facing Part I，仅保留扩展 rebuttal、指标直观含义和主结果表；将指标公式及完整解释移入中文 Part II。 |
 | 2026-12-07 | 新增 `NSR_Dynamic_Episodic.py` 与 `verify_dynamic_episodic.py`（分支 `feat/episodic-time-cells`）：在忠实动力学 `NSR_Dynamic.py` 上引入海马体时间细胞（Time Cells）、情景绑定层（Episodic Binding `B`）、三相时序 C 层（`OVERLAP`/`BEFORE`/`AFTER`）及快学慢整合睡眠重放（CLS Sleep Replay），打通静态、时序、超关系、事件级（n-ary）与带噪声真实世界知识推理，同时在静态干净图上与 `NSR_Dynamic.py` 保持 `0.00e+00` 严格等价。 |
+| 2026-12-07 | 新增 `stress_test_episodic_robustness.py` 7 套件复杂结构与鲁棒性压测，并对 `NSR_Dynamic_Episodic.py` 完成鲁棒性加固：修复区间外查询时间细胞除法归一化泄漏与 `before`/`after` 越界边界、补齐 `PHASE_OVERLAP` 几何路径评分一致性、新增多峰时间解码 `time_modes`，以及零出度快退与精确非关联排除缓存（提速 ~2.7× 且误差 `0.00e+00`）。 |

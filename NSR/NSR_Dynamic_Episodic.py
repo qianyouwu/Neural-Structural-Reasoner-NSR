@@ -294,9 +294,17 @@ class TimeCellPopulation:
         if mode == "at":
             return self.encode_interval(t_a, t_b)
         if mode == "before":
-            return self.encode_interval(self.t_min, t_b)
+            if t_b < self.t_min - 1e-9:
+                vec = np.zeros(self.dim, dtype=np.float64)
+                vec[self.atemporal_idx] = 1.0
+                return vec
+            return self.encode_interval(self.t_min, min(t_b, self.t_max))
         if mode == "after":
-            return self.encode_interval(t_a, self.t_max)
+            if t_a > self.t_max + 1e-9:
+                vec = np.zeros(self.dim, dtype=np.float64)
+                vec[self.atemporal_idx] = 1.0
+                return vec
+            return self.encode_interval(max(t_a, self.t_min), self.t_max)
         raise ValueError("time_mode must be 'at', 'before', 'after', or 'latest'")
 
     def temporal_overlap(self, u: np.ndarray, v: np.ndarray) -> float:
@@ -337,6 +345,30 @@ class TimeCellPopulation:
         est = float(np.dot(self.centers, weights) / w_sum)
         peak = float(tuned.max())
         return est, peak
+
+    def decode_modes(self, x_t: np.ndarray, *, rel_threshold: float = 0.25) -> List[Tuple[float, float]]:
+        """Detect distinct temporal modes (local peaks) for multi-era / ping-pong episodes."""
+        tuned = np.maximum(0.0, np.asarray(x_t[: self.num_cells], dtype=np.float64))
+        peak_max = float(tuned.max()) if len(tuned) else 0.0
+        if peak_max <= 1e-12:
+            return []
+        cutoff = peak_max * float(rel_threshold)
+        modes: List[Tuple[float, float]] = []
+        n = len(tuned)
+        for i in range(n):
+            v = float(tuned[i])
+            if v < cutoff:
+                continue
+            left_ok = (i == 0) or (v >= float(tuned[i - 1]) - 1e-12)
+            right_ok = (i == n - 1) or (v > float(tuned[i + 1]) + 1e-12)
+            if left_ok and right_ok:
+                # Local 3-cell weighted centroid around the peak
+                lo = max(0, i - 1)
+                hi = min(n, i + 2)
+                w = tuned[lo:hi] ** 2
+                center = float(np.dot(self.centers[lo:hi], w) / max(1e-12, float(w.sum())))
+                modes.append((center, v))
+        return modes
 
 
 class NSRDynamicEpisodic(NSRDynamicERZC):
@@ -379,6 +411,9 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
         # Sparse episodic synaptic matrices (lazily rebuilt on _ensure_episodic_sparse)
         self._ep_dirty = True
         self._W_ZR_ext: Optional[sp.csr_matrix] = None  # (K_total, NZ_total)
+        self._W_ZR_primary: Optional[sp.csr_matrix] = None  # (K, NZ_total)
+        self._W_ZR_primary_T: Optional[sp.csr_matrix] = None  # (NZ_total, K)
+        self._active_hr_set: set[Tuple[int, int]] = set()
         self._W_BZ_primary: Optional[sp.csr_matrix] = None  # (N_B, NZ_total)
         self._W_ZB_primary: Optional[sp.csr_matrix] = None  # (NZ_total, N_B) unweighted
         self._W_BZ_qual: Optional[sp.csr_matrix] = None  # (N_B, NZ_total)
@@ -716,6 +751,13 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
                     zb_ev[(z_r, idx)] = 1.0
 
         self._W_ZR_ext = self._csr_from_entries(zr_entries, (self.K_total, self.NZ_total))
+        self._W_ZR_primary = self._W_ZR_ext[: self.K, :].tocsr()
+        self._W_ZR_primary_T = self._W_ZR_primary.T.tocsr()
+        self._active_hr_set = {
+            (ep.h, ep.r) for ep in self.episodes if ep.kind == "triple" and ep.h is not None and ep.r is not None
+        } | {
+            (ep.t, ep.r + self.M) for ep in self.episodes if ep.kind == "triple" and ep.t is not None and ep.r is not None
+        }
         self._W_BZ_primary = self._csr_from_entries(bz_prim, (n_ep, self.NZ_total))
         self._W_ZB_primary = self._csr_from_entries(zb_prim, (self.NZ_total, n_ep))
         self._W_BZ_qual = self._csr_from_entries(bz_qual, (n_ep, self.NZ_total))
@@ -753,8 +795,13 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
         nt = self.time_cells.num_cells
         x_tuned = X_T[:nt]
         x_norm2 = float(np.dot(x_tuned, x_tuned))
+        x_peak = float(x_tuned.max()) if nt > 0 else 0.0
+
         if x_norm2 <= 1e-12:
-            return np.ones(n_ep, dtype=np.float64)
+            # Out-of-range temporal cue: no temporal cells fired!
+            # Temporal episodes MUST stay silent (0.0); timeless static episodes remain valid.
+            atemp_val = float(X_T[self.time_cells.atemporal_idx]) if time_mode == "latest" else 1.0
+            return np.where(self._ep_has_time, 0.0, atemp_val)
 
         if time_mode == "latest":
             # In "latest" mode, score by recency-weighted peak match against ramp X_T.
@@ -783,10 +830,15 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
                         )
             return sigma_gate(g_T, float(self.ecfg.time_gate_threshold))
 
-        # Standard divisive-normalized Time-Cell overlap ("at" | "before" | "after")
+        # Standard divisive-normalized Time-Cell overlap ("at" | "before" | "after").
+        # Scale temporal episodes by min(1.0, x_peak) so out-of-range queries whose
+        # peak Gaussian response decayed << 1.0 cannot be amplified back to 1.0 by
+        # dividing by tiny ||X_T||^2; timeless static episodes stay at 1.0.
         dot = self._W_BT[:, :nt] @ x_tuned
         denom = np.minimum(self._W_BT_norm2, x_norm2)
         overlap = np.where(denom > 1e-12, np.clip(dot / np.maximum(denom, 1e-12), 0.0, 1.0), 0.0)
+        peak_scale = min(1.0, max(0.0, x_peak))
+        overlap = np.where(self._ep_has_time, overlap * peak_scale, 1.0)
         return sigma_gate(overlap, float(self.ecfg.time_gate_threshold))
 
     def _compute_qualifier_gate(
@@ -876,8 +928,14 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
         if n_ep == 0:
             return {}, {}
 
+        # Exact zero-outdegree fast path: if W_RR is off and (h, r) has no encoded Z-R
+        # synapse, X_Z at step 3 is guaranteed identically 0 (zero-behavior-change speedup).
+        if not use_WRR and recorder is None and (h, r) not in self._active_hr_set:
+            return {}, {}
+
         assert (
-            self._W_ZR_ext is not None
+            self._W_ZR_primary is not None
+            and self._W_ZR_primary_T is not None
             and self._W_BZ_primary is not None
             and self._W_ZB_primary is not None
             and self.time_cells is not None
@@ -927,8 +985,8 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
                 if 0 <= eid < n_ep:
                     triple_mask[eid] = 0.0
 
-        # Pre-slice W_ZR for the K primary directed relations
-        W_ZR_primary = self._W_ZR_ext[: self.K, :]
+        # Pre-cached K primary directed relations projection & transpose
+        W_ZR_primary_T = self._W_ZR_primary_T
 
         for step in range(1, steps + 1):
             if cfg.hold_R_until_e_delay and step <= max(1, int(cfg.i_e_delay)):
@@ -957,7 +1015,7 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
 
             # --- Layer Z update: E(t) + R(t) conjunction OR B(t) -> Z(t+1) retrieval ---
             ez_drive = np.asarray(self.W_EZ_ext @ X_E).ravel()
-            rz_drive = np.asarray(W_ZR_primary.T @ sigma_gate(X_R, float(cfg.T_thresh))).ravel()
+            rz_drive = np.asarray(W_ZR_primary_T @ sigma_gate(X_R, float(cfg.T_thresh))).ravel()
 
             # Episodic retrieval B(t) -> Z(t+1), role-gated & refractory-suppressed
             if np.any(X_B > 0.0):
@@ -1058,11 +1116,26 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
         recorder: Optional[Dict[str, object]] = None,
     ) -> Tuple[Dict[int, float], Dict[int, List[Tuple[int, float]]]]:
         steps = int(self.ecfg.T_infer_bt if T is None else T)
+        # Filter exclude_episode_ids to episodes actually incident to entity h.
+        # Non-incident exclusions cannot affect Z(step 3) -> B(step 4) dynamics,
+        # so the exact neural ERZ-BT cache can be safely reused.
+        effective_exclude: Optional[set[int]] = None
+        if exclude_episode_ids:
+            n_ep = len(self.episodes)
+            hi = int(h)
+            eff = {
+                eid
+                for eid in exclude_episode_ids
+                if 0 <= eid < n_ep and (self.episodes[eid].h == hi or self.episodes[eid].t == hi)
+            }
+            if eff:
+                effective_exclude = eff
+
         can_cache = (
             self.cfg.enable_erz_cache
             and recorder is None
             and time_vec is None
-            and not exclude_episode_ids
+            and effective_exclude is None
         )
         if can_cache:
             q_key = tuple(sorted((int(q), int(v)) for q, v in (qualifiers or ())))
@@ -1106,7 +1179,7 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
             time_mode=time_mode,
             qualifiers=qualifiers,
             qualifier_mode=qualifier_mode,
-            exclude_episode_ids=exclude_episode_ids,
+            exclude_episode_ids=effective_exclude,
             recorder=recorder,
         )
 
@@ -1322,8 +1395,10 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
         X_B_temp = X_B * self._ep_has_time.astype(np.float64)
         X_T_out = self._W_BT.T @ X_B_temp
         est, peak = self.time_cells.decode_population_vector(X_T_out)
+        modes = self.time_cells.decode_modes(X_T_out)
         return {
             "time_estimate": est,
+            "time_modes": modes,
             "confidence": float(peak),
             "active_episodes": [int(i) for i in np.flatnonzero(X_B_temp > 0.0)],
             "X_T": X_T_out,
@@ -1447,7 +1522,8 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
             return np.zeros(self.K, dtype=np.float32)
 
         assert (
-            self._W_ZR_ext is not None
+            self._W_ZR_primary is not None
+            and self._W_ZR_primary_T is not None
             and self._W_BZ_primary is not None
             and self._W_ZB_primary is not None
         )
@@ -1457,9 +1533,9 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
         I_E[ti] = 1.0
         I_R[self.M : self.K] = 1.0
 
-        W_ZR_primary = self._W_ZR_ext[: self.K, :]
+        W_ZR_primary = self._W_ZR_primary
         ez_drive = np.asarray(self.W_EZ_ext @ I_E).ravel()
-        rz_drive = np.asarray(W_ZR_primary.T @ sigma_gate(I_R, float(cfg.T_thresh))).ravel()
+        rz_drive = np.asarray(self._W_ZR_primary_T @ sigma_gate(I_R, float(cfg.T_thresh))).ravel()
         X_Z_tail = gated_relu(ez_drive + rz_drive, float(cfg.eta_Z))
 
         # Z -> B gated by Time Cells, Qualifiers, and reliability
@@ -2241,7 +2317,7 @@ class NSRDynamicEpisodic(NSRDynamicERZC):
                                     hop1_eps.get(x, ()), hop2_eps.get(t, ())
                                 ):
                                     continue
-                                path_score = float(score_hx) * float(score_xt) * confidence_raw
+                                path_score = self._combine_hop_scores(score_hx, score_xt, confidence_raw)
                                 scores_comp[int(t)] = max(scores_comp.get(int(t), 0.0), path_score)
 
                     elif phase == PHASE_BEFORE:

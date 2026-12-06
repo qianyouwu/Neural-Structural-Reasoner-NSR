@@ -1,0 +1,186 @@
+{
+  "stress1_countries_s3": {
+    "passed": true,
+    "equiv": {
+      "wrr": 0.0,
+      "wc": 0.0,
+      "q": 0.0
+    },
+    "sweep": {
+      "0%": {
+        "static": {
+          "MRR": 1.0,
+          "Hits@1": 1.0,
+          "Hits@3": 1.0,
+          "Hits@10": 1.0,
+          "n_queries": 24
+        },
+        "cls": {
+          "MRR": 1.0,
+          "Hits@1": 1.0,
+          "Hits@3": 1.0,
+          "Hits@10": 1.0,
+          "n_queries": 24
+        },
+        "auroc": 1.0
+      },
+      "15%": {
+        "static": {
+          "MRR": 0.43913416376651665,
+          "Hits@1": 0.125,
+          "Hits@3": 0.5,
+          "Hits@10": 1.0,
+          "n_queries": 24
+        },
+        "cls": {
+          "MRR": 0.975,
+          "Hits@1": 0.9583333333333334,
+          "Hits@3": 1.0,
+          "Hits@10": 1.0,
+          "n_queries": 24
+        },
+        "auroc": 0.9452392512272751
+      },
+      "30%": {
+        "static": {
+          "MRR": 0.34259259259259256,
+          "Hits@1": 0.08333333333333333,
+          "Hits@3": 0.4166666666666667,
+          "Hits@10": 1.0,
+          "n_queries": 24
+        },
+        "cls": {
+          "MRR": 0.9263888888888889,
+          "Hits@1": 0.875,
+          "Hits@3": 1.0,
+          "Hits@10": 1.0,
+          "n_queries": 24
+        },
+        "auroc": 0.9401834266699132
+      }
+    }
+  },
+  "stress2_kinship_noise_curve": {
+    "passed": true,
+    "curve": {
+      "0%": {
+        "static_mrr_mean": 0.9844444444444443,
+        "cls_mrr_mean": 0.9844444444444443,
+        "static_h1_mean": 0.9666666666666667,
+        "cls_h1_mean": 0.9666666666666667,
+        "auroc_mean": 1.0
+      },
+      "10%": {
+        "static_mrr_mean": 0.7927777777777778,
+        "cls_mrr_mean": 0.88,
+        "static_h1_mean": 0.5833333333333334,
+        "cls_h1_mean": 0.7666666666666666,
+        "auroc_mean": 0.7407407407407408
+      },
+      "20%": {
+        "static_mrr_mean": 0.7714285714285714,
+        "cls_mrr_mean": 0.8716666666666667,
+        "static_h1_mean": 0.5499999999999999,
+        "cls_h1_mean": 0.75,
+        "auroc_mean": 0.7777777777777778
+      },
+      "30%": {
+        "static_mrr_mean": 0.7339285714285714,
+        "cls_mrr_mean": 0.8473544973544973,
+        "static_h1_mean": 0.5,
+        "cls_h1_mean": 0.7166666666666667,
+        "auroc_mean": 0.75
+      },
+      "40%": {
+        "static_mrr_mean": 0.7228174603174603,
+        "cls_mrr_mean": 0.8298941798941799,
+        "static_h1_mean": 0.4833333333333334,
+        "cls_h1_mean": 0.6833333333333332,
+        "auroc_mean": 0.7162162162162162
+      }
+    }
+  },
+  "stress3_kinship_ext_subgraph": {
+    "passed": true,
+    "wc_diff": 0.0,
+    "auroc": 0.9473443223443223,
+    "static": {
+      "MRR": 0.627383740604379,
+      "Hits@1": 0.43636363636363634,
+      "Hits@3": 0.8181818181818182,
+      "Hits@10": 0.8545454545454545,
+      "n_queries": 55
+    },
+    "cls": {
+      "MRR": 0.8389567612887772,
+      "Hits@1": 0.7272727272727273,
+      "Hits@3": 0.9454545454545454,
+      "Hits@10": 0.9636363636363636,
+      "n_queries": 55
+    }
+  },
+  "stress4_all_in_one_hybrid": {
+    "passed": true,
+    "m_4a": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 12
+    },
+    "m_4b": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 4
+    },
+    "m_4c": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 10
+    },
+    "ev_ok": true,
+    "bimodal_ok": true
+  },
+  "stress5_temporal_boundaries": {
+    "passed": true,
+    "checks": {
+      "far_past_no_temporal_leak": true,
+      "far_future_no_temporal_leak": true,
+      "before_min_no_temporal_leak": true,
+      "after_max_no_temporal_leak": true,
+      "latest_pre_min_no_temporal_leak": true,
+      "bce_ce_retrieval": true,
+      "bce_time_decode": true,
+      "unix_epoch_scale": true,
+      "degenerate_equal_time": true,
+      "log_spaced_time_cells": true
+    }
+  },
+  "stress6_edge_cases": {
+    "passed": true,
+    "checks": {
+      "empty_model_safe": true,
+      "hub_and_selfloop_safe": true,
+      "ema_cls_bounded": true,
+      "soft_qualifier_and_event_graceful": true,
+      "hybrid_save_load_exact": true
+    }
+  },
+  "stress7_temporal_corruption": {
+    "passed": true,
+    "temp_corruption_auroc": 1.0,
+    "mean_clean_conf": 1.0,
+    "mean_corrupt_conf": 0.12249999999999998,
+    "metrics": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 8
+    }
+  }
+}
