@@ -33,7 +33,7 @@ import ctypes
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy import sparse as sp
@@ -216,6 +216,33 @@ def _get_dyn_lib() -> ctypes.CDLL:
     ]
     lib.launch_compact_arena_records.restype = ctypes.c_int
 
+    lib.launch_lhop_mine_walks.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_uint64,
+        vp, vp, vp, vp,
+        vp, vp, vp, vp,
+        vp, vp, ctypes.c_int32,
+    ]
+    lib.launch_lhop_mine_walks.restype = ctypes.c_int
+
+    lib.launch_lhop_eval_support_hits.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+        vp, vp,
+        vp, vp,
+        vp, vp, vp, vp,
+        vp, vp, vp, vp,
+        vp, vp,
+    ]
+    lib.launch_lhop_eval_support_hits.restype = ctypes.c_int
+
+    lib.launch_query_lhop_arena.argtypes = [
+        ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+        vp, vp,
+        vp, vp, vp,
+        vp, vp, vp, vp,
+        vp, vp,
+    ]
+    lib.launch_query_lhop_arena.restype = ctypes.c_int
+
     _DYN_LIB = lib
     return _DYN_LIB
 
@@ -266,6 +293,22 @@ class NSRConfig:
     enable_C_layer_by_default: bool = True
     C_rule_threshold: float = 0.1
     alpha: float = 1.0
+
+    # Extensible Multi-Hop C-layer (L = 3..8; default C_max_hop=2 preserves exact 2-hop parity!)
+    C_max_hop: int = 2
+    C_hop_weight_decay: float = 0.85  # score scale for hop L is decay ** (L - 2)
+    C_multihop_min_hits: int = 5
+    C_multihop_min_support: int = 5
+    C_multihop_rule_threshold: float = 0.15
+    C_multihop_max_rules_per_rk: int = 64
+    C3_max_deg_cap: int = 64
+    C3_edge_stride: int = 1
+    C3_ht_bits: int = 22
+    C_lhop_walks_per_edge: int = 16
+    C_lhop_max_eval_heads: int = 512
+    C_lhop_max_paths_per_head: int = 256
+    C_lhop_max_eval_cands: int = 8192
+    C_lhop_walk_seed: int = 42
 
     # Caching & scalable memory controls
     enable_erz_cache: bool = True
@@ -370,6 +413,16 @@ class NSRDynamicERZC:
         self._d_erz_ent_rel_ids: Optional[torch.Tensor] = None
         self._d_erz_ent_rel_tgt_indptr: Optional[torch.Tensor] = None
         self._d_erz_ent_rel_tgts: Optional[torch.Tensor] = None
+
+        # Extensible Multi-Hop C-layer rule bank (hop L >= 3) & pluggable miner registry
+        # _multihop_rules_by_rk[L][rk] = (body_rels[R, L] int32, conf[R] float32, hits[R] int64, sup[R] int64)
+        self._multihop_rules_by_rk: Dict[int, Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = {}
+        self._wta_multihop_cache: Dict[Tuple[int, int, float], List[Tuple[Tuple[int, ...], float]]] = {}
+        # _d_wta_multihop_csr[L] = (frac, scale, rk_indptr, body_rels_flat, scaled_conf)
+        self._d_wta_multihop_csr: Dict[int, Tuple[float, float, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
+        self._hop_miners: Dict[int, Callable[[int], None]] = {}
+        self._mh_erz_idx: Optional[Dict[str, torch.Tensor]] = None
+        self.C_multihop_stats: Dict[int, Dict[str, Any]] = {}
 
     @property
     def W_comp_agent(self) -> np.ndarray:
@@ -1551,6 +1604,11 @@ class NSRDynamicERZC:
             self._rules_by_rk.clear()
             self._wta_verified_rules_cache.clear()
             self._wta_csr_frac = None
+            self._multihop_rules_by_rk.clear()
+            self._wta_multihop_cache.clear()
+            self._d_wta_multihop_csr.clear()
+            self._mh_erz_idx = None
+            self.C_multihop_stats.clear()
 
         act_thresh = float(self.cfg.C_activity_threshold)
         eta_comp = float(self.cfg.C_comp_threshold)
@@ -1619,6 +1677,15 @@ class NSRDynamicERZC:
             "path_experience_samples": total_samples,
             "active_rules": active_rules,
         }
+        if int(self.cfg.C_max_hop) >= 3:
+            t_mh = time.perf_counter()
+            self._build_multihop_erz_indices_gpu(erz_u, erz_r, erz_v, ret_h, ret_rk, ret_t)
+            self.learn_multihop_C_layer(max_hop=int(self.cfg.C_max_hop), reset=False)
+            torch.cuda.synchronize(dev)
+            timing["multihop_C_layer"] = time.perf_counter() - t_mh
+            self.C_learning_stats["multihop_rules"] = {
+                L: int(st.get("active_rules", 0)) for L, st in self.C_multihop_stats.items()
+            }
         self.last_c_layer_timing = timing
         return self
 
@@ -2257,6 +2324,601 @@ class NSRDynamicERZC:
         self._d_wta_conf = torch.from_numpy(np.ascontiguousarray(surv_cf, dtype=np.float32)).to(dev)
         self._wta_csr_frac = frac
 
+    # ------------------------------------------------------------------
+    # 5b. Extensible Multi-Hop C-Layer (L = 3..8): Discovery + (L+1)-Step WTA
+    # ------------------------------------------------------------------
+    def hop_weight_scale(self, hop: int) -> float:
+        """Default score weight scale for hop length L (1.0 for L=2, decay^(L-2) for L>=3)."""
+        if hop <= 2:
+            return 1.0
+        return float(self.cfg.C_hop_weight_decay) ** (hop - 2)
+
+    def register_hop_miner(self, hop: int, miner_fn: Callable[[int], None]) -> "NSRDynamicERZC":
+        """Register a custom rule-discovery callback ``miner_fn(hop)`` for hop length ``hop >= 3``."""
+        if hop < 3 or hop > 8:
+            raise ValueError("Custom hop miners are supported for hop in [3, 8].")
+        self._hop_miners[int(hop)] = miner_fn
+        return self
+
+    def _set_hop_rules(
+        self,
+        hop: int,
+        rks: np.ndarray,
+        bodies: np.ndarray,
+        confs: np.ndarray,
+        hits: np.ndarray,
+        sups: np.ndarray,
+    ) -> int:
+        """Store discovered L-hop rules grouped by consequent r_k (sorted ascending by confidence)."""
+        L = int(hop)
+        max_per = int(self.cfg.C_multihop_max_rules_per_rk)
+        by_rk: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        total_kept = 0
+        if len(rks) > 0:
+            # Group by rk, keep top max_per by (conf, hits), then store sorted ascending by conf
+            order = np.lexsort((hits, confs, rks))
+            rks = rks[order]
+            bodies = bodies[order]
+            confs = confs[order]
+            hits = hits[order]
+            sups = sups[order]
+            is_new = np.empty(len(rks), dtype=bool)
+            is_new[0] = True
+            is_new[1:] = rks[1:] != rks[:-1]
+            starts = np.nonzero(is_new)[0]
+            ends = np.append(starts[1:], len(rks))
+            for s, e in zip(starts.tolist(), ends.tolist()):
+                if e - s > max_per:
+                    s = e - max_per
+                rk = int(rks[s])
+                by_rk[rk] = (
+                    np.ascontiguousarray(bodies[s:e], dtype=np.int32),
+                    np.ascontiguousarray(confs[s:e], dtype=np.float32),
+                    np.ascontiguousarray(hits[s:e], dtype=np.int64),
+                    np.ascontiguousarray(sups[s:e], dtype=np.int64),
+                )
+                total_kept += (e - s)
+        self._multihop_rules_by_rk[L] = by_rk
+        # Invalidate WTA caches for this hop
+        for key in [k for k in self._wta_multihop_cache if k[0] == L]:
+            del self._wta_multihop_cache[key]
+        self._d_wta_multihop_csr.pop(L, None)
+        return total_kept
+
+    @torch.no_grad()
+    def _build_multihop_erz_indices_gpu(
+        self,
+        erz_u: torch.Tensor,
+        erz_r: torch.Tensor,
+        erz_v: torch.Tensor,
+        ret_h: torch.Tensor,
+        ret_rk: torch.Tensor,
+        ret_t: torch.Tensor,
+    ) -> Dict[str, torch.Tensor]:
+        """Build GPU CSR indices over REAL ERZ transitions + REAL neural return-hop for multi-hop mining."""
+        N, K = self.N, self.K
+        dev = self.device
+
+        # 1. Directed ERZ neighbor CSR: u -> sorted v -> active ERZ relations
+        uv_ord = _gpu_lexsort3(erz_u, erz_v, erz_r, N, N, K)
+        su, sv, sr = erz_u[uv_ord], erz_v[uv_ord], erz_r[uv_ord]
+        del uv_ord
+        is_new_uv = torch.ones(len(su), dtype=torch.bool, device=dev)
+        if len(su) > 1:
+            is_new_uv[1:] = (su[1:] != su[:-1]) | (sv[1:] != sv[:-1])
+        uv_st = torch.nonzero(is_new_uv).squeeze(1)
+        del is_new_uv
+        nbr_indptr = torch.zeros(N + 1, dtype=torch.int32, device=dev)
+        torch.cumsum(torch.bincount(su[uv_st], minlength=N).to(torch.int32), dim=0, out=nbr_indptr[1:])
+        nbr_rel_indptr = torch.empty(uv_st.numel() + 1, dtype=torch.int32, device=dev)
+        nbr_rel_indptr[:-1] = uv_st.to(torch.int32)
+        nbr_rel_indptr[-1] = len(sr)
+        d_nbr_cols = sv[uv_st].contiguous()
+        d_nbr_rels = sr.contiguous()
+        del su, sv, sr, uv_st
+
+        # 2. ERZ transitions grouped by relation r (for 3-hop exact O(|E(r2)|) support + L-hop rel_heads)
+        ru_ord = _gpu_lexsort3(erz_r, erz_u, erz_v, K, N, N)
+        r_sr, r_su, r_sv = erz_r[ru_ord], erz_u[ru_ord], erz_v[ru_ord]
+        del ru_ord
+        rel_edge_indptr = torch.zeros(K + 1, dtype=torch.int32, device=dev)
+        torch.cumsum(torch.bincount(r_sr, minlength=K).to(torch.int32), dim=0, out=rel_edge_indptr[1:])
+        # Unique heads per relation r (for L-hop support/hits evaluation!)
+        is_new_ru = torch.ones(len(r_sr), dtype=torch.bool, device=dev)
+        if len(r_sr) > 1:
+            is_new_ru[1:] = (r_sr[1:] != r_sr[:-1]) | (r_su[1:] != r_su[:-1])
+        ru_st = torch.nonzero(is_new_ru).squeeze(1)
+        del is_new_ru
+        rel_heads_indptr = torch.zeros(K + 1, dtype=torch.int32, device=dev)
+        torch.cumsum(torch.bincount(r_sr[ru_st], minlength=K).to(torch.int32), dim=0, out=rel_heads_indptr[1:])
+        d_rel_heads = r_su[ru_st].contiguous()
+        del r_sr, ru_st
+
+        # 3. Neural return-hop CSR: unique (h, t) -> sorted active r_k + per-h indptr for fast bsearch
+        if ret_h.numel() > 0:
+            fo = _gpu_lexsort3(ret_h, ret_t, ret_rk, N, N, K)
+            sfh, sft, sfr = ret_h[fo], ret_t[fo], ret_rk[fo]
+            del fo
+            is_nf = torch.ones(len(sfh), dtype=torch.bool, device=dev)
+            if len(sfh) > 1:
+                is_nf[1:] = (sfh[1:] != sfh[:-1]) | (sft[1:] != sft[:-1])
+            fs = torch.nonzero(is_nf).squeeze(1)
+            del is_nf
+            fwd_rel_indptr = torch.empty(fs.numel() + 1, dtype=torch.int32, device=dev)
+            fwd_rel_indptr[:-1] = fs.to(torch.int32)
+            fwd_rel_indptr[-1] = len(sfr)
+            d_fwd_h = sfh[fs].contiguous()
+            d_fwd_t = sft[fs].contiguous()
+            d_fwd_rels = sfr.contiguous()
+            ret_h_indptr = torch.zeros(N + 1, dtype=torch.int32, device=dev)
+            torch.cumsum(torch.bincount(d_fwd_h, minlength=N).to(torch.int32), dim=0, out=ret_h_indptr[1:])
+            del sfh, sft, sfr, fs
+        else:
+            d_fwd_h = torch.zeros(0, dtype=torch.int32, device=dev)
+            d_fwd_t = torch.zeros(0, dtype=torch.int32, device=dev)
+            fwd_rel_indptr = torch.zeros(1, dtype=torch.int32, device=dev)
+            d_fwd_rels = torch.zeros(0, dtype=torch.int32, device=dev)
+            ret_h_indptr = torch.zeros(N + 1, dtype=torch.int32, device=dev)
+
+        idx = {
+            "nbr_indptr": nbr_indptr,
+            "nbr_cols": d_nbr_cols,
+            "nbr_rel_indptr": nbr_rel_indptr,
+            "nbr_rels": d_nbr_rels,
+            "rel_edge_indptr": rel_edge_indptr,
+            "rel_edge_u": r_su.contiguous(),
+            "rel_edge_v": r_sv.contiguous(),
+            "rel_heads_indptr": rel_heads_indptr,
+            "rel_heads": d_rel_heads,
+            "fwd_h": d_fwd_h,
+            "fwd_t": d_fwd_t,
+            "fwd_rel_indptr": fwd_rel_indptr,
+            "fwd_rels": d_fwd_rels,
+            "ret_h_indptr": ret_h_indptr,
+        }
+        self._mh_erz_idx = idx
+        return idx
+
+    @torch.no_grad()
+    def _ensure_multihop_erz_indices_gpu(self) -> Dict[str, torch.Tensor]:
+        """Ensure GPU ERZ + return-hop CSR indices are ready (even if learn_multihop_C_layer is called later)."""
+        if self._mh_erz_idx is not None:
+            return self._mh_erz_idx
+        if self._d_erz_ent_rel_indptr is None or self._d_erz_ent_rel_tgts is None:
+            raise RuntimeError("Call learn_C_layer() before learn_multihop_C_layer().")
+        dev = self.device
+        N = self.N
+        # Reconstruct flat (erz_u, erz_r, erz_v) from cached GPU ERZ two-level CSR (zero ERZ recomputation!)
+        slot_counts = torch.diff(self._d_erz_ent_rel_indptr)
+        slot_u = torch.repeat_interleave(torch.arange(N, dtype=torch.int32, device=dev), slot_counts)
+        tgt_counts = torch.diff(self._d_erz_ent_rel_tgt_indptr)
+        erz_u = torch.repeat_interleave(slot_u, tgt_counts)
+        erz_r = torch.repeat_interleave(self._d_erz_ent_rel_ids, tgt_counts)
+        erz_v = self._d_erz_ent_rel_tgts
+        ret_h, ret_rk, ret_t = self._run_faithful_return_hop_all_gpu()
+        return self._build_multihop_erz_indices_gpu(erz_u, erz_r, erz_v, ret_h, ret_rk, ret_t)
+
+    @torch.no_grad()
+    def _learn_3hop_mitm_from_erz_gpu(self) -> None:
+        """Exact/fast GPU MITM 3-hop rule discovery over REAL ERZ transitions + REAL neural return-hop."""
+        idx = self._ensure_multihop_erz_indices_gpu()
+        dev = self.device
+        M, K = self.M, self.K
+        cfg = self.cfg
+        E_fwd = int(idx["fwd_h"].numel())
+        if E_fwd == 0:
+            self._set_hop_rules(3, np.zeros(0, np.int32), np.zeros((0, 3), np.int32), np.zeros(0, np.float32), np.zeros(0, np.int64), np.zeros(0, np.int64))
+            self.C_multihop_stats[3] = {"source": "erz_return_3hop_mitm_gpu", "candidates": 0, "active_rules": 0}
+            return
+
+        ht_cap = 1 << int(cfg.C3_ht_bits)
+        ht_mask = ht_cap - 1
+        d_ht_keys = torch.full((ht_cap,), -1, dtype=torch.int64, device=dev)
+        d_ht_vals = torch.zeros((ht_cap,), dtype=torch.int64, device=dev)
+
+        stride = max(1, int(cfg.C3_edge_stride))
+        deg_cap = max(1, int(cfg.C3_max_deg_cap))
+        slib = _get_scalable_lib()
+        rc = slib.launch_c_3hop_mitm_device(
+            M, K, E_fwd, stride, deg_cap,
+            idx["nbr_indptr"].data_ptr(), idx["nbr_cols"].data_ptr(),
+            idx["nbr_rel_indptr"].data_ptr(), idx["nbr_rels"].data_ptr(),
+            idx["fwd_h"].data_ptr(), idx["fwd_t"].data_ptr(),
+            idx["fwd_rel_indptr"].data_ptr(), idx["fwd_rels"].data_ptr(),
+            ht_mask, d_ht_keys.data_ptr(), d_ht_vals.data_ptr(),
+        )
+        if rc != 0:
+            raise RuntimeError(f"launch_c_3hop_mitm_device failed: {rc}")
+
+        min_hits_scaled = max(1, int(cfg.C_multihop_min_hits) // stride)
+        occ = (d_ht_keys != -1) & (d_ht_vals >= min_hits_scaled)
+        cand_keys = d_ht_keys[occ].cpu().numpy().view(np.uint64)
+        cand_hits = (d_ht_vals[occ].cpu().numpy() * stride).astype(np.int64)
+        del d_ht_keys, d_ht_vals
+
+        if len(cand_keys) == 0:
+            self._set_hop_rules(3, np.zeros(0, np.int32), np.zeros((0, 3), np.int32), np.zeros(0, np.float32), np.zeros(0, np.int64), np.zeros(0, np.int64))
+            self.C_multihop_stats[3] = {"source": "erz_return_3hop_mitm_gpu", "candidates": 0, "active_rules": 0}
+            return
+
+        c_rk = ((cand_keys >> np.uint64(48)) & np.uint64(0xFFFF)).astype(np.int32)
+        c_r1 = ((cand_keys >> np.uint64(32)) & np.uint64(0xFFFF)).astype(np.int32)
+        c_r2 = ((cand_keys >> np.uint64(16)) & np.uint64(0xFFFF)).astype(np.int32)
+        c_r3 = (cand_keys & np.uint64(0xFFFF)).astype(np.int32)
+
+        ant_key = (
+            (c_r1.astype(np.uint64) << np.uint64(32))
+            | (c_r2.astype(np.uint64) << np.uint64(16))
+            | c_r3.astype(np.uint64)
+        )
+        uniq_ant, inv_idx = np.unique(ant_key, return_inverse=True)
+        u_r1 = ((uniq_ant >> np.uint64(32)) & np.uint64(0xFFFF)).astype(np.int32)
+        u_r2 = ((uniq_ant >> np.uint64(16)) & np.uint64(0xFFFF)).astype(np.int32)
+        u_r3 = (uniq_ant & np.uint64(0xFFFF)).astype(np.int32)
+
+        n_uniq = len(uniq_ant)
+        d_u_r1 = torch.from_numpy(u_r1).to(dev)
+        d_u_r2 = torch.from_numpy(u_r2).to(dev)
+        d_u_r3 = torch.from_numpy(u_r3).to(dev)
+        d_u_sup = torch.zeros(n_uniq, dtype=torch.int64, device=dev)
+        deg_vals = torch.diff(self._d_erz_ent_rel_tgt_indptr).to(torch.int32)
+
+        rc = slib.launch_c_3hop_support_device(
+            n_uniq, M,
+            d_u_r1.data_ptr(), d_u_r2.data_ptr(), d_u_r3.data_ptr(),
+            idx["rel_edge_indptr"].data_ptr(), idx["rel_edge_u"].data_ptr(), idx["rel_edge_v"].data_ptr(),
+            self._d_erz_ent_rel_indptr.data_ptr(), self._d_erz_ent_rel_ids.data_ptr(), deg_vals.data_ptr(),
+            d_u_sup.data_ptr(),
+        )
+        if rc != 0:
+            raise RuntimeError(f"launch_c_3hop_support_device failed: {rc}")
+
+        c_sup = d_u_sup.cpu().numpy()[inv_idx]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c_conf = np.where(c_sup > 0, np.minimum(1.0, cand_hits.astype(np.float64) / c_sup.astype(np.float64)), 0.0)
+
+        keep = (
+            (cand_hits >= int(cfg.C_multihop_min_hits))
+            & (c_sup >= int(cfg.C_multihop_min_support))
+            & (c_conf >= float(cfg.C_multihop_rule_threshold))
+        )
+        bodies = np.stack([c_r1[keep], c_r2[keep], c_r3[keep]], axis=1) if keep.any() else np.zeros((0, 3), dtype=np.int32)
+        n_active = self._set_hop_rules(3, c_rk[keep], bodies, c_conf[keep].astype(np.float32), cand_hits[keep], c_sup[keep])
+        self.C_multihop_stats[3] = {
+            "source": "erz_return_3hop_mitm_gpu",
+            "mitm_candidates": int(len(cand_keys)),
+            "unique_antecedents": int(n_uniq),
+            "active_rules": n_active,
+        }
+
+    @torch.no_grad()
+    def _learn_lhop_walks_from_erz_gpu(self, hop: int) -> None:
+        """Generalized GPU L-hop rule discovery (L = 3..8) over REAL ERZ CSR + REAL neural return-hop."""
+        L = int(hop)
+        if L < 3 or L > 8:
+            raise ValueError("Generalized GPU L-hop discovery supports L in [3, 8].")
+        idx = self._ensure_multihop_erz_indices_gpu()
+        dev = self.device
+        cfg = self.cfg
+        E_fwd = int(idx["fwd_h"].numel())
+        if E_fwd == 0:
+            self._set_hop_rules(L, np.zeros(0, np.int32), np.zeros((0, L), np.int32), np.zeros(0, np.float32), np.zeros(0, np.int64), np.zeros(0, np.int64))
+            self.C_multihop_stats[L] = {"source": f"erz_return_{L}hop_walks_gpu", "candidates": 0, "active_rules": 0}
+            return
+
+        walks = max(1, int(cfg.C_lhop_walks_per_edge))
+        max_out = int(min(8_000_000, max(65536, E_fwd * min(walks, 4))))
+        d_raw = torch.empty((max_out, L + 1), dtype=torch.int32, device=dev)
+        d_cnt = torch.zeros(1, dtype=torch.int32, device=dev)
+        seed = int(cfg.C_lhop_walk_seed) + 1009 * L
+
+        rc = _get_dyn_lib().launch_lhop_mine_walks(
+            L, E_fwd, walks, seed,
+            idx["nbr_indptr"].data_ptr(), idx["nbr_cols"].data_ptr(),
+            idx["nbr_rel_indptr"].data_ptr(), idx["nbr_rels"].data_ptr(),
+            idx["fwd_h"].data_ptr(), idx["fwd_t"].data_ptr(),
+            idx["fwd_rel_indptr"].data_ptr(), idx["fwd_rels"].data_ptr(),
+            d_raw.data_ptr(), d_cnt.data_ptr(), max_out,
+        )
+        if rc != 0:
+            raise RuntimeError(f"launch_lhop_mine_walks failed: {rc}")
+
+        n_emitted = min(int(d_cnt.item()), max_out)
+        if n_emitted == 0:
+            self._set_hop_rules(L, np.zeros(0, np.int32), np.zeros((0, L), np.int32), np.zeros(0, np.float32), np.zeros(0, np.int64), np.zeros(0, np.int64))
+            self.C_multihop_stats[L] = {"source": f"erz_return_{L}hop_walks_gpu", "walk_closures": 0, "candidates": 0, "active_rules": 0}
+            return
+
+        # Deduplicate mined closed L-hop tuples on GPU and take top candidates for calibrated support/hits eval
+        uniq_rules, walk_counts = torch.unique(d_raw[:n_emitted], dim=0, return_counts=True)
+        del d_raw
+        max_eval_cands = max(1, int(cfg.C_lhop_max_eval_cands))
+        if uniq_rules.size(0) > max_eval_cands:
+            _, top_idx = torch.topk(walk_counts, max_eval_cands)
+            uniq_rules = uniq_rules[top_idx]
+        n_cands = int(uniq_rules.size(0))
+
+        d_cand_rk = uniq_rules[:, 0].contiguous()
+        d_cand_body = uniq_rules[:, 1:].contiguous()
+        d_sup = torch.zeros(n_cands, dtype=torch.int64, device=dev)
+        d_hits = torch.zeros(n_cands, dtype=torch.int64, device=dev)
+
+        rc = _get_dyn_lib().launch_lhop_eval_support_hits(
+            L, n_cands,
+            max(1, int(cfg.C_lhop_max_eval_heads)),
+            max(1, int(cfg.C_lhop_max_paths_per_head)),
+            d_cand_rk.data_ptr(), d_cand_body.data_ptr(),
+            idx["rel_heads_indptr"].data_ptr(), idx["rel_heads"].data_ptr(),
+            self._d_erz_ent_rel_indptr.data_ptr(), self._d_erz_ent_rel_ids.data_ptr(),
+            self._d_erz_ent_rel_tgt_indptr.data_ptr(), self._d_erz_ent_rel_tgts.data_ptr(),
+            idx["ret_h_indptr"].data_ptr(), idx["fwd_t"].data_ptr(),
+            idx["fwd_rel_indptr"].data_ptr(), idx["fwd_rels"].data_ptr(),
+            d_sup.data_ptr(), d_hits.data_ptr(),
+        )
+        if rc != 0:
+            raise RuntimeError(f"launch_lhop_eval_support_hits failed: {rc}")
+
+        c_rk = d_cand_rk.cpu().numpy()
+        c_body = d_cand_body.cpu().numpy()
+        c_sup = d_sup.cpu().numpy()
+        c_hits = d_hits.cpu().numpy()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            c_conf = np.where(c_sup > 0, np.minimum(1.0, c_hits.astype(np.float64) / c_sup.astype(np.float64)), 0.0)
+
+        keep = (
+            (c_hits >= int(cfg.C_multihop_min_hits))
+            & (c_sup >= int(cfg.C_multihop_min_support))
+            & (c_conf >= float(cfg.C_multihop_rule_threshold))
+        )
+        n_active = self._set_hop_rules(L, c_rk[keep], c_body[keep], c_conf[keep].astype(np.float32), c_hits[keep], c_sup[keep])
+        self.C_multihop_stats[L] = {
+            "source": f"erz_return_{L}hop_walks_gpu",
+            "walk_closures": n_emitted,
+            "candidates": n_cands,
+            "active_rules": n_active,
+        }
+
+    def learn_hop_rules(self, hop: int, *, reset: bool = True) -> "NSRDynamicERZC":
+        """Learn compositional rules of exact hop length ``hop >= 3`` over REAL ERZ + return-hop dynamics."""
+        L = int(hop)
+        if L < 3 or L > 8:
+            raise ValueError("Multi-hop C-layer supports hop in [3, 8] (hop=2 is learned in learn_C_layer).")
+        if reset:
+            self._multihop_rules_by_rk.pop(L, None)
+            self._d_wta_multihop_csr.pop(L, None)
+        custom = self._hop_miners.get(L)
+        if custom is not None:
+            custom(L)
+        elif L == 3:
+            self._learn_3hop_mitm_from_erz_gpu()
+        else:
+            self._learn_lhop_walks_from_erz_gpu(L)
+        return self
+
+    def learn_multihop_C_layer(
+        self, max_hop: Optional[int] = None, *, reset: bool = True
+    ) -> "NSRDynamicERZC":
+        """Learn multi-hop rules for every hop length L = 3 .. max_hop over REAL ERZ + return-hop dynamics."""
+        mh = int(self.cfg.C_max_hop if max_hop is None else max_hop)
+        if mh < 3:
+            return self
+        if mh > 8:
+            raise ValueError("Supported max_hop is <= 8.")
+        self._ensure_multihop_erz_indices_gpu()
+        for L in range(3, mh + 1):
+            self.learn_hop_rules(L, reset=reset)
+        return self
+
+    @torch.no_grad()
+    def _run_wta_multihop_batch_tensor_gpu(
+        self,
+        hop: int,
+        rk_flat: np.ndarray,
+        body_flat: np.ndarray,
+        cf_flat: np.ndarray,
+        *,
+        record_sample: bool = False,
+    ) -> Tuple[np.ndarray, Optional[List[List[int]]]]:
+        """Execute generalized (L+1)-step faithful GPU WTA chain dynamics for L-hop rules.
+
+        Generalizes Paper 3-step WTA (L=2) cleanly to any L >= 2:
+          * tau = 1: agent state starts at one-hot(r_k).
+          * tau = s + 2 (s = 0 .. L-1): active remaining stages j >= s project graded weights
+            w_j = w_strong - (w_strong - w_weak) * j / (L - 1) scaled by signed_sigmoid(conf);
+            W_agent_agent @ X_prev = w_diffuse * (sum(X_prev) - X_prev);
+            self-continuation gate handles repeated relations r_s == prev_rel.
+        A rule survives iff every stage s = 0 .. L-1 wins its WTA step tau = s + 2.
+        """
+        L = int(hop)
+        B_tot = len(rk_flat)
+        if B_tot == 0:
+            return np.zeros(0, dtype=bool), ([] if record_sample else None)
+        dev = self.device
+        K = self.K
+        pass_all = np.zeros(B_tot, dtype=bool)
+        sample_winners: Optional[List[List[int]]] = None
+
+        stage_w = [
+            self.w_strong - (self.w_strong - self.w_weak) * (j / float(max(1, L - 1)))
+            for j in range(L)
+        ]
+        chunk_b = max(1, min(B_tot, int((64 * 1024 * 1024) // max(1, K * 8 * 3))))
+
+        for c0 in range(0, B_tot, chunk_b):
+            c1 = min(B_tot, c0 + chunk_b)
+            B = c1 - c0
+            rk_t = torch.from_numpy(rk_flat[c0:c1].astype(np.int64)).to(dev)
+            body_t = torch.from_numpy(body_flat[c0:c1].astype(np.int64)).to(dev)  # (B, L)
+            cf_t = torch.from_numpy(cf_flat[c0:c1].astype(np.float64)).to(dev)
+            b_idx = torch.arange(B, device=dev)
+
+            conf_comp = 2.0 / (1.0 + torch.exp(-self.k_sigmoid * cf_t)) - 1.0
+            X_prev = torch.zeros((B, K), dtype=torch.float64, device=dev)
+            X_prev[b_idx, rk_t] = 1.0
+            alive = torch.ones(B, dtype=torch.bool, device=dev)
+
+            stage_win_cols: List[List[int]] = []
+            n_samp = min(5, B) if (record_sample and c0 == 0) else 0
+
+            for s in range(L):
+                comp_proj = torch.zeros((B, K), dtype=torch.float64, device=dev)
+                for j in range(L - 1, s - 1, -1):
+                    comp_proj[b_idx, body_t[:, j]] = stage_w[j] * conf_comp
+                diff_drive = self.w_diffuse * (X_prev.sum(dim=1, keepdim=True) - X_prev)
+                inp = diff_drive + comp_proj - self.eta_C_agent
+                max_v, argmax_i = inp.max(dim=1)
+                X_next = torch.zeros_like(inp)
+                valid = max_v > 0.0
+                if valid.any():
+                    X_next[b_idx[valid], argmax_i[valid]] = 1.0
+
+                # Exact continuation gate when r_s == prev_rel (generalizes Paper r_i == r_k at tau=2)
+                prev_rel = rk_t if s == 0 else body_t[:, s - 1]
+                cur_rel = body_t[:, s]
+                eq_mask = (cur_rel == prev_rel) & ((stage_w[s] * conf_comp + self.w_diffuse - self.eta_C_agent) > 0.0)
+                if eq_mask.any():
+                    X_next[eq_mask] = 0.0
+                    X_next[eq_mask, cur_rel[eq_mask]] = 1.0
+
+                alive &= (X_next[b_idx, cur_rel] > 0.0)
+                if n_samp > 0:
+                    stage_win_cols.append(X_next[:n_samp].argmax(dim=1).cpu().tolist())
+                X_prev = X_next
+
+            pass_all[c0:c1] = alive.cpu().numpy()
+            if n_samp > 0:
+                sample_winners = [[stage_win_cols[s][i] for s in range(L)] for i in range(n_samp)]
+
+        return pass_all, sample_winners
+
+    @torch.no_grad()
+    def _run_wta_multihop_gpu(
+        self,
+        r_k: int,
+        hop: int,
+        top_rules_fraction: float,
+        recorder: Optional[Dict[str, Any]] = None,
+    ) -> List[Tuple[Tuple[int, ...], float]]:
+        """Run faithful (L+1)-step GPU WTA for a single target relation r_k and hop length L >= 3."""
+        L = int(hop)
+        frac = float(top_rules_fraction)
+        cache_key = (L, int(r_k), frac)
+        if recorder is None:
+            cached = self._wta_multihop_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        by_rk = self._multihop_rules_by_rk.get(L)
+        pack = by_rk.get(int(r_k)) if by_rk is not None else None
+        if pack is None or len(pack[1]) == 0:
+            if recorder is None:
+                self._wta_multihop_cache[cache_key] = []
+            return []
+
+        body_np, cf_np, _, _ = pack
+        if 0.0 < frac < 1.0:
+            keep = max(1, int(np.ceil(len(cf_np) * frac)))
+            body_np = body_np[-keep:]
+            cf_np = cf_np[-keep:]
+        pos = cf_np > 0.0
+        body_np, cf_np = body_np[pos], cf_np[pos]
+        if len(cf_np) == 0:
+            if recorder is None:
+                self._wta_multihop_cache[cache_key] = []
+            return []
+
+        rk_arr = np.full(len(cf_np), int(r_k), dtype=np.int32)
+        pass_mask, sample_winners = self._run_wta_multihop_batch_tensor_gpu(
+            L, rk_arr, body_np, cf_np, record_sample=(recorder is not None)
+        )
+        surviving = [
+            (tuple(int(x) for x in body_np[i].tolist()), float(cf_np[i]))
+            for i in np.nonzero(pass_mask)[0].tolist()
+        ]
+        if recorder is not None:
+            recorder.setdefault("c_layer_by_hop", {})[L] = {
+                "r_k": int(r_k),
+                "hop": L,
+                "wta_steps": L + 1,
+                "total_candidate_rules": int(len(cf_np)),
+                "wta_verified_rules": len(surviving),
+                "sample_stage_winners": sample_winners or [],
+            }
+        else:
+            self._wta_multihop_cache[cache_key] = surviving
+        return surviving
+
+    @torch.no_grad()
+    def _ensure_wta_multihop_csr_gpu(self, hop: int, top_rules_fraction: float) -> Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+        """Run faithful (L+1)-step GPU WTA across ALL relations r_k for hop L >= 3 and cache GPU CSR."""
+        L = int(hop)
+        frac = float(top_rules_fraction)
+        scale = self.hop_weight_scale(L)
+        cached = self._d_wta_multihop_csr.get(L)
+        if cached is not None and cached[0] == frac and cached[1] == scale:
+            return cached[2], cached[3], cached[4]
+
+        by_rk = self._multihop_rules_by_rk.get(L)
+        if not by_rk:
+            return None
+
+        dev = self.device
+        K = self.K
+        rk_chunks, body_chunks, cf_chunks = [], [], []
+        for rk in range(K):
+            pack = by_rk.get(rk)
+            if pack is None or len(pack[1]) == 0:
+                self._wta_multihop_cache[(L, rk, frac)] = []
+                continue
+            body_np, cf_np, _, _ = pack
+            if 0.0 < frac < 1.0:
+                keep = max(1, int(np.ceil(len(cf_np) * frac)))
+                body_np = body_np[-keep:]
+                cf_np = cf_np[-keep:]
+            pos = cf_np > 0.0
+            body_np, cf_np = body_np[pos], cf_np[pos]
+            if len(cf_np) == 0:
+                self._wta_multihop_cache[(L, rk, frac)] = []
+                continue
+            rk_chunks.append(np.full(len(cf_np), rk, dtype=np.int32))
+            body_chunks.append(body_np)
+            cf_chunks.append(cf_np)
+
+        if not rk_chunks:
+            rk_indptr_t = torch.zeros(K + 1, dtype=torch.int32, device=dev)
+            empty_b = torch.zeros(0, dtype=torch.int32, device=dev)
+            empty_c = torch.zeros(0, dtype=torch.float32, device=dev)
+            self._d_wta_multihop_csr[L] = (frac, scale, rk_indptr_t, empty_b, empty_c)
+            return rk_indptr_t, empty_b, empty_c
+
+        rk_flat = np.concatenate(rk_chunks)
+        body_flat = np.concatenate(body_chunks, axis=0)
+        cf_flat = np.concatenate(cf_chunks)
+        pass_all, _ = self._run_wta_multihop_batch_tensor_gpu(L, rk_flat, body_flat, cf_flat)
+
+        surv_rk = rk_flat[pass_all]
+        surv_body = body_flat[pass_all]
+        surv_cf = cf_flat[pass_all]
+
+        rk_counts = np.bincount(surv_rk, minlength=K).astype(np.int32)
+        rk_indptr = np.zeros(K + 1, dtype=np.int32)
+        np.cumsum(rk_counts, out=rk_indptr[1:])
+        for rk in range(K):
+            lo, hi = int(rk_indptr[rk]), int(rk_indptr[rk + 1])
+            if hi > lo:
+                self._wta_multihop_cache[(L, rk, frac)] = [
+                    (tuple(int(x) for x in surv_body[i].tolist()), float(surv_cf[i]))
+                    for i in range(lo, hi)
+                ]
+            else:
+                self._wta_multihop_cache[(L, rk, frac)] = []
+
+        d_indptr = torch.from_numpy(rk_indptr).to(dev)
+        d_body = torch.from_numpy(np.ascontiguousarray(surv_body.reshape(-1), dtype=np.int32)).to(dev)
+        d_scaled_cf = torch.from_numpy(np.ascontiguousarray((surv_cf * scale), dtype=np.float32)).to(dev)
+        self._d_wta_multihop_csr[L] = (frac, scale, d_indptr, d_body, d_scaled_cf)
+        return d_indptr, d_body, d_scaled_cf
+
     def get_learned_rules(
         self,
         *,
@@ -2264,29 +2926,56 @@ class NSRDynamicERZC:
         min_confidence: Optional[float] = None,
         min_support: Optional[int] = None,
         top_k: Optional[int] = None,
+        hop: Optional[int] = None,
+        max_hop: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """Return human-readable learned compositional rules (drop-in parity with NSR_Dynamic.py)."""
-        th = float(self.cfg.C_rule_threshold if min_confidence is None else min_confidence)
-        ms = int(self.cfg.C_min_support if min_support is None else min_support)
-
+        """Return human-readable learned compositional rules across 2-hop and multi-hop (L >= 3)."""
         def rname(r: int) -> str:
             if id2rel is None:
                 return f"r{r}" if r < self.M else f"r{r - self.M}^-1"
             return str(id2rel[r]) if r < self.M else f"{id2rel[r - self.M]}^-1"
 
         rules: List[Dict[str, Any]] = []
-        for rk, (ris, rjs, cfs) in self._rules_by_rk.items():
-            for ri, rj, cf in zip(ris.tolist(), rjs.tolist(), cfs.tolist()):
-                sup = int(self.C_support[ri, rj])
-                if cf >= th and sup >= ms:
-                    rules.append({
-                        "rule": f"{rname(ri)} + {rname(rj)} => {rname(rk)}",
-                        "r_i": int(ri),
-                        "r_j": int(rj),
-                        "r_k": int(rk),
-                        "confidence": float(cf),
-                        "support": sup,
-                    })
+        if hop is None or hop == 2:
+            th2 = float(self.cfg.C_rule_threshold if min_confidence is None else min_confidence)
+            ms2 = int(self.cfg.C_min_support if min_support is None else min_support)
+            for rk, (ris, rjs, cfs) in self._rules_by_rk.items():
+                for ri, rj, cf in zip(ris.tolist(), rjs.tolist(), cfs.tolist()):
+                    sup = int(self.C_support[ri, rj])
+                    if cf >= th2 and sup >= ms2:
+                        rules.append({
+                            "hop": 2,
+                            "rule": f"{rname(ri)} + {rname(rj)} => {rname(rk)}",
+                            "relations": [int(ri), int(rj)],
+                            "r_i": int(ri),
+                            "r_j": int(rj),
+                            "r_k": int(rk),
+                            "confidence": float(cf),
+                            "support": sup,
+                        })
+
+        mh_lim = max(self._multihop_rules_by_rk.keys(), default=2) if max_hop is None else int(max_hop)
+        target_hops = [int(hop)] if (hop is not None and hop >= 3) else (
+            [L for L in sorted(self._multihop_rules_by_rk.keys()) if 3 <= L <= mh_lim] if hop is None else []
+        )
+        th_mh = float(self.cfg.C_multihop_rule_threshold if min_confidence is None else min_confidence)
+        ms_mh = int(self.cfg.C_multihop_min_support if min_support is None else min_support)
+        for L in target_hops:
+            by_rk = self._multihop_rules_by_rk.get(L, {})
+            for rk, (bodies, cfs, hits, sups) in by_rk.items():
+                for b_row, cf, hv, sv in zip(bodies.tolist(), cfs.tolist(), hits.tolist(), sups.tolist()):
+                    if cf >= th_mh and int(sv) >= ms_mh:
+                        lhs = " + ".join(rname(r) for r in b_row)
+                        rules.append({
+                            "hop": L,
+                            "rule": f"{lhs} => {rname(rk)}",
+                            "relations": [int(r) for r in b_row],
+                            "r_k": int(rk),
+                            "confidence": float(cf),
+                            "hits": int(hv),
+                            "support": int(sv),
+                        })
+
         rules.sort(key=lambda x: (x["confidence"], x["support"]), reverse=True)
         if top_k is not None:
             rules = rules[: int(top_k)]
@@ -2295,6 +2984,16 @@ class NSRDynamicERZC:
     # ------------------------------------------------------------------
     # 6. Single-Query API (100% Drop-In Compatible with NSR_Dynamic.py!)
     # ------------------------------------------------------------------
+    def _ensure_erz_cached_batch(self, pairs_needed: Iterable[Tuple[int, int]], *, T: int) -> None:
+        t_key = float(self.cfg.T_thresh)
+        missing = sorted({(int(u), int(r)) for u, r in pairs_needed if (int(u), int(r), T, False, t_key) not in self._erz_cache})
+        if not missing:
+            return
+        res = self.run_erz_batch_gpu(missing, T=T, use_WRR=False)
+        for (uu, ur), sc in zip(missing, res):
+            if self.cfg.enable_erz_cache:
+                self._erz_cache[(uu, ur, T, False, t_key)] = sc
+
     def _query_with_C_faithful(
         self,
         h: int,
@@ -2305,35 +3004,24 @@ class NSRDynamicERZC:
         agg_mode: str,
         alpha: float,
         top_rules_fraction: float = 1.0,
+        max_hop: Optional[int] = None,
         recorder: Optional[Dict[str, Any]] = None,
     ) -> Dict[int, float]:
         scores_direct = self._query_single(h, r_k, T=T, use_WRR=use_WRR, recorder=recorder)
         verified_rules = self._run_wta_batch_gpu(r_k, top_rules_fraction, recorder=recorder)
+        t_key = float(self.cfg.T_thresh)
 
         scores_comp: Dict[int, float] = {}
-        # Collect unique first-hop (h, r_i) ERZ queries not yet in cache
-        hop1_needed = sorted({(h, r_i) for r_i, _, _ in verified_rules if (h, r_i, T, False, float(self.cfg.T_thresh)) not in self._erz_cache})
-        if hop1_needed:
-            h1_res = self.run_erz_batch_gpu(hop1_needed, T=T, use_WRR=False)
-            for (uh, ur), sc in zip(hop1_needed, h1_res):
-                if self.cfg.enable_erz_cache:
-                    self._erz_cache[(uh, ur, T, False, float(self.cfg.T_thresh))] = sc
-
-        # Collect unique second-hop (x, r_j) ERZ queries not yet in cache
-        t_key = float(self.cfg.T_thresh)
-        hop2_needed_set = set()
+        # 2-hop ERZ execution (exact original path)
+        self._ensure_erz_cached_batch([(h, r_i) for r_i, _, _ in verified_rules], T=T)
+        hop2_needed = []
         for r_i, r_j, _ in verified_rules:
             h1 = self._erz_cache.get((h, r_i, T, False, t_key))
             if h1:
                 for x, sc_hx in h1.items():
-                    if sc_hx > 0.0 and (x, r_j, T, False, t_key) not in self._erz_cache:
-                        hop2_needed_set.add((x, r_j))
-        if hop2_needed_set:
-            hop2_list = sorted(hop2_needed_set)
-            h2_res = self.run_erz_batch_gpu(hop2_list, T=T, use_WRR=False)
-            for (ux, ur), sc in zip(hop2_list, h2_res):
-                if self.cfg.enable_erz_cache:
-                    self._erz_cache[(ux, ur, T, False, t_key)] = sc
+                    if sc_hx > 0.0:
+                        hop2_needed.append((x, r_j))
+        self._ensure_erz_cached_batch(hop2_needed, T=T)
 
         c_paths: Optional[List[Dict[str, Any]]] = [] if recorder is not None else None
         for r_i, r_j, conf in verified_rules:
@@ -2350,11 +3038,65 @@ class NSRDynamicERZC:
                         scores_comp[t] = ps
                     if c_paths is not None:
                         c_paths.append({
+                            "hop": 2,
+                            "relations": [int(r_i), int(r_j)],
+                            "entities": [int(h), int(x), int(t)],
+                            "hop_scores": [float(sc_hx), float(sc_xt)],
                             "r_i": int(r_i), "r_j": int(r_j),
                             "intermediate": int(x), "tail": int(t),
                             "score_hx": float(sc_hx), "score_xt": float(sc_xt),
-                            "confidence": float(conf), "path_score": float(ps),
+                            "confidence": float(conf), "weight_scale": 1.0, "path_score": float(ps),
                         })
+
+        # Multi-hop (L >= 3) faithful ERZ chain execution + (L+1)-step WTA + full grounded chain recording!
+        eff_max_hop = max(2, int(self.cfg.C_max_hop if max_hop is None else max_hop))
+        if eff_max_hop >= 3 and self._multihop_rules_by_rk:
+            for L in range(3, eff_max_hop + 1):
+                if L not in self._multihop_rules_by_rk:
+                    continue
+                mh_rules = self._run_wta_multihop_gpu(r_k, L, top_rules_fraction, recorder=recorder)
+                if not mh_rules:
+                    continue
+                scale = self.hop_weight_scale(L)
+                # Batch-expand ERZ(W_RR=False) hop by hop across all verified L-hop rules
+                self._ensure_erz_cached_batch([(h, rels[0]) for rels, _ in mh_rules], T=T)
+                for rels, conf in mh_rules:
+                    scaled_conf = float(np.float32(conf * scale))
+                    # frontier: node -> (best_prod_score, entity_chain, hop_scores)
+                    frontier: Dict[int, Tuple[float, List[int], List[float]]] = {h: (1.0, [int(h)], [])}
+                    for s_idx, r_s in enumerate(rels):
+                        if not frontier:
+                            break
+                        self._ensure_erz_cached_batch([(u, r_s) for u in frontier.keys()], T=T)
+                        nxt_frontier: Dict[int, Tuple[float, List[int], List[float]]] = {}
+                        is_last = (s_idx == L - 1)
+                        for u, (pref_sc, chain_e, chain_s) in frontier.items():
+                            hop_out = self._erz_cache.get((u, r_s, T, False, t_key), {})
+                            for v, sc_uv in hop_out.items():
+                                if v == h or sc_uv <= 0.0:
+                                    continue
+                                prod_sc = pref_sc * float(sc_uv)
+                                if is_last:
+                                    ps = prod_sc * scaled_conf
+                                    if ps > scores_comp.get(v, 0.0):
+                                        scores_comp[v] = ps
+                                    if c_paths is not None:
+                                        c_paths.append({
+                                            "hop": L,
+                                            "relations": [int(r) for r in rels],
+                                            "entities": chain_e + [int(v)],
+                                            "hop_scores": chain_s + [float(sc_uv)],
+                                            "tail": int(v),
+                                            "confidence": float(conf),
+                                            "weight_scale": float(scale),
+                                            "path_score": float(ps),
+                                        })
+                                else:
+                                    prev_best = nxt_frontier.get(v)
+                                    if prev_best is None or prod_sc > prev_best[0]:
+                                        nxt_frontier[v] = (prod_sc, chain_e + [int(v)], chain_s + [float(sc_uv)])
+                        frontier = nxt_frontier
+
         if c_paths is not None:
             c_paths.sort(key=lambda p: p["path_score"], reverse=True)
             recorder["c_paths"] = c_paths[:200]
@@ -2384,6 +3126,7 @@ class NSRDynamicERZC:
         agg_mode: str = "max",
         alpha: Optional[float] = None,
         top_rules_fraction: float = 1.0,
+        max_hop: Optional[int] = None,
         recorder: Optional[Dict[str, Any]] = None,
     ) -> Dict[int, float]:
         steps = int(self.cfg.T_infer if T is None else T)
@@ -2393,12 +3136,12 @@ class NSRDynamicERZC:
             return self._query_with_C_faithful(
                 int(h), int(r), T=steps, use_WRR=bool(use_WRR),
                 agg_mode=agg_mode, alpha=alpha_val,
-                top_rules_fraction=top_rules_fraction, recorder=recorder,
+                top_rules_fraction=top_rules_fraction, max_hop=max_hop, recorder=recorder,
             )
         return self._query_single(int(h), int(r), T=steps, use_WRR=bool(use_WRR), recorder=recorder)
 
     # ------------------------------------------------------------------
-    # 7. Batched GPU Faithful Inference (Real 5-Step ERZ Direct + Real WTA C-Layer!)
+    # 7. Batched GPU Faithful Inference (Real 5-Step ERZ Direct + Real WTA Multi-Hop C-Layer!)
     # ------------------------------------------------------------------
     @torch.no_grad()
     def query_batch_faithful_gpu(
@@ -2412,15 +3155,16 @@ class NSRDynamicERZC:
         agg_mode: str = "max",
         alpha: Optional[float] = None,
         top_rules_fraction: float = 1.0,
+        max_hop: Optional[int] = None,
         ht_cap: int = 4096,
     ) -> List[Dict[int, float]]:
         """High-throughput batched faithful neural dynamics inference on massive graphs!
 
         1. Direct scores: runs REAL 5-step ERZ dynamics (with W_RR) on GPU via
-           ``run_erz_batch_gpu``.
-        2. Compositional scores: runs REAL 3-step GPU WTA dynamics across all
-           active rules, then traverses the REAL ERZ(W_RR=False) neural readout
-           graph in a zero-dense GPU sparse arena!
+           ``_run_erz_batch_records_gpu``.
+        2. Compositional scores: runs REAL (L+1)-step GPU WTA dynamics across all
+           active rules for L = 2 .. max_hop, then traverses the REAL ERZ(W_RR=False)
+           neural readout graph in a zero-dense GPU sparse arena!
         """
         if agg_mode not in ("max", "add"):
             raise ValueError("agg_mode must be 'max' or 'add'")
@@ -2439,7 +3183,7 @@ class NSRDynamicERZC:
         if not use_C_layer or self._d_erz_ent_rel_indptr is None:
             return _records_to_dicts(dir_b, dir_e, dir_v, B)
 
-        # 2. Real 3-step WTA-verified rules executed over REAL ERZ(W_RR=False) readouts in GPU sparse arena!
+        # 2. Real (L+1)-step WTA-verified rules executed over REAL ERZ(W_RR=False) readouts in GPU sparse arena!
         self._ensure_wta_verified_csr_gpu(top_rules_fraction)
         if self._qb_scratch is None or self._qb_scratch[0] < B or self._qb_scratch[1] != ht_cap:
             c_keys_buf = torch.full((B, ht_cap), -1, dtype=torch.int32, device=dev)
@@ -2473,6 +3217,30 @@ class NSRDynamicERZC:
             c_keys.fill_(-1)
             c_vals.zero_()
             raise RuntimeError(f"launch_query_sparse_arena_device failed: {rc}")
+
+        # 2b. Generalized Multi-Hop (L = 3 .. max_hop) WTA-verified rules into the SAME sparse arena!
+        eff_max_hop = max(2, int(self.cfg.C_max_hop if max_hop is None else max_hop))
+        if eff_max_hop >= 3 and self._multihop_rules_by_rk:
+            dyn_lib = _get_dyn_lib()
+            for L in range(3, eff_max_hop + 1):
+                pack_gpu = self._ensure_wta_multihop_csr_gpu(L, top_rules_fraction)
+                if pack_gpu is None or pack_gpu[2].numel() == 0:
+                    continue
+                d_rk_ip, d_body_flat, d_sc_cf = pack_gpu
+                rc = dyn_lib.launch_query_lhop_arena(
+                    B, L, ht_cap,
+                    d_q_h.data_ptr(), d_q_r.data_ptr(),
+                    d_rk_ip.data_ptr(), d_body_flat.data_ptr(), d_sc_cf.data_ptr(),
+                    self._d_erz_ent_rel_indptr.data_ptr(),
+                    self._d_erz_ent_rel_ids.data_ptr(),
+                    self._d_erz_ent_rel_tgt_indptr.data_ptr(),
+                    self._d_erz_ent_rel_tgts.data_ptr(),
+                    c_keys.data_ptr(), c_vals.data_ptr(),
+                )
+                if rc != 0:
+                    c_keys.fill_(-1)
+                    c_vals.zero_()
+                    raise RuntimeError(f"launch_query_lhop_arena (L={L}) failed: {rc}")
 
         # 3. Warp-ballot compact occupied C-layer slots AND reset dirty slots to (-1, 0.0) in one pass!
         comp_cnt.zero_()

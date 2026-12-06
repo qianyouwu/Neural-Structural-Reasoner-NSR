@@ -1967,3 +1967,472 @@ extern "C" int launch_compact_arena_records(
     cudaError_t err = cudaGetLastError();
     return (err == cudaSuccess) ? 0 : (int)err;
 }
+
+// ============================================================================
+// 7-9. Generalized Multi-Hop (L = 2..8) Faithful Dynamical C-Layer CUDA Kernels
+//      All operate strictly on the REAL ERZ(W_RR=False) neural transition CSR
+//      and REAL neural inverse-R Z->Z return-hop activations (zero static shortcut).
+// ============================================================================
+static constexpr int kMaxHop = 8;
+
+__device__ __forceinline__ uint64_t splitmix64_next(uint64_t& state) {
+    uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+__device__ __forceinline__ bool dyn_lookup_ent_rel(
+    int32_t u,
+    int32_t r,
+    const int32_t* __restrict__ ent_rel_indptr,
+    const int32_t* __restrict__ ent_rel_ids,
+    const int32_t* __restrict__ ent_rel_tgt_indptr,
+    int32_t& out_beg,
+    int32_t& out_end
+) {
+    const int32_t rb = ent_rel_indptr[u];
+    const int32_t re = ent_rel_indptr[u + 1];
+    if (rb == re) return false;
+    const int32_t pos = bsearch_i32(ent_rel_ids + rb, re - rb, r);
+    if (pos < 0) return false;
+    const int32_t slot = rb + pos;
+    out_beg = ent_rel_tgt_indptr[slot];
+    out_end = ent_rel_tgt_indptr[slot + 1];
+    return out_beg < out_end;
+}
+
+__device__ __forceinline__ bool dyn_lookup_ent_rel_warp(
+    int32_t lane,
+    int32_t u,
+    int32_t r,
+    const int32_t* __restrict__ ent_rel_indptr,
+    const int32_t* __restrict__ ent_rel_ids,
+    const int32_t* __restrict__ ent_rel_tgt_indptr,
+    int32_t& out_beg,
+    int32_t& out_end
+) {
+    int32_t b = 0, e = 0;
+    if (lane == 0) {
+        if (!dyn_lookup_ent_rel(u, r, ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, b, e)) {
+            b = 0;
+            e = 0;
+        }
+    }
+    out_beg = __shfl_sync(0xFFFFFFFFu, b, 0);
+    out_end = __shfl_sync(0xFFFFFFFFu, e, 0);
+    return out_beg < out_end;
+}
+
+__device__ __forceinline__ void arena_ht_update_max_f(
+    int32_t* keys,
+    float* vals,
+    uint32_t cap_mask,
+    int32_t ent,
+    float score
+) {
+    uint32_t slot = hash_i32(ent, cap_mask);
+    for (uint32_t probe = 0; probe <= cap_mask; ++probe) {
+        int32_t cur = keys[slot];
+        if (cur == ent) {
+            if (vals[slot] < score) atomicMaxNonNegFloat(&vals[slot], score);
+            return;
+        }
+        if (cur == -1) {
+            int32_t prev = atomicCAS(&keys[slot], -1, ent);
+            if (prev == -1 || prev == ent) {
+                if (vals[slot] < score) atomicMaxNonNegFloat(&vals[slot], score);
+                return;
+            }
+        }
+        slot = (slot + 1u) & cap_mask;
+        if (probe > 128) return;
+    }
+}
+
+// Kernel 7: Return-hop-guided GPU L-hop closed-loop rule discovery over ERZ CSR (L = 3..8)
+__global__ void lhop_mine_walks_kernel(
+    int32_t L,
+    int32_t E_fwd,
+    int32_t walks_per_edge,
+    uint64_t seed,
+    const int32_t* __restrict__ nbr_indptr,
+    const int32_t* __restrict__ nbr_cols,
+    const int32_t* __restrict__ nbr_rel_indptr,
+    const int32_t* __restrict__ nbr_rels,
+    const int32_t* __restrict__ fwd_h,
+    const int32_t* __restrict__ fwd_t,
+    const int32_t* __restrict__ fwd_rel_indptr,
+    const int32_t* __restrict__ fwd_rels,
+    int32_t* __restrict__ out_rules, // [max_out * (L + 1)]: [rk, r_1, ..., r_L]
+    int32_t* __restrict__ out_cnt,
+    int32_t max_out
+) {
+    const int64_t tid = (int64_t)blockIdx.x * (int64_t)blockDim.x + (int64_t)threadIdx.x;
+    const int64_t total_walks = (int64_t)E_fwd * (int64_t)walks_per_edge;
+    if (tid >= total_walks) return;
+
+    const int32_t e_idx = (int32_t)(tid / (int64_t)walks_per_edge);
+    const int32_t w_idx = (int32_t)(tid % (int64_t)walks_per_edge);
+
+    uint64_t rng = seed ^ ((uint64_t)(uint32_t)e_idx * 0x9e3779b97f4a7c15ULL)
+                        ^ ((uint64_t)(uint32_t)w_idx * 0xbf58476d1ce4e5b9ULL);
+
+    const int32_t h = fwd_h[e_idx];
+    const int32_t target = fwd_t[e_idx];
+    int32_t body[kMaxHop];
+    int32_t cur = h;
+    int32_t prev = -1;
+
+    for (int32_t step = 0; step < L - 1; ++step) {
+        const int32_t nb = nbr_indptr[cur];
+        const int32_t ne = nbr_indptr[cur + 1];
+        const int32_t deg = ne - nb;
+        if (deg <= 0) return;
+
+        int32_t off = (int32_t)(splitmix64_next(rng) % (uint64_t)deg);
+        int32_t slot = nb + off;
+        int32_t nxt = nbr_cols[slot];
+        if (nxt == h || nxt == prev) {
+            if (deg == 1) return;
+            off = (off + 1) % deg;
+            slot = nb + off;
+            nxt = nbr_cols[slot];
+            if (nxt == h || nxt == prev) return;
+        }
+        const int32_t rb = nbr_rel_indptr[slot];
+        const int32_t re = nbr_rel_indptr[slot + 1];
+        const int32_t rdeg = re - rb;
+        if (rdeg <= 0) return;
+        body[step] = (rdeg == 1) ? nbr_rels[rb] : nbr_rels[rb + (int32_t)(splitmix64_next(rng) % (uint64_t)rdeg)];
+        prev = cur;
+        cur = nxt;
+    }
+
+    // Check if cur closes directly to target in the ERZ neighbor CSR
+    const int32_t nb = nbr_indptr[cur];
+    const int32_t ne = nbr_indptr[cur + 1];
+    if (nb >= ne) return;
+    const int32_t pos = bsearch_i32(nbr_cols + nb, ne - nb, target);
+    if (pos < 0) return;
+
+    const int32_t last_slot = nb + pos;
+    const int32_t lrb = nbr_rel_indptr[last_slot];
+    const int32_t lre = nbr_rel_indptr[last_slot + 1];
+    const int32_t l_lim = (lre - lrb > 4) ? (lrb + 4) : lre;
+
+    const int32_t frb = fwd_rel_indptr[e_idx];
+    const int32_t fre = fwd_rel_indptr[e_idx + 1];
+    const int32_t f_lim = (fre - frb > 4) ? (frb + 4) : fre;
+    const int32_t stride_r = L + 1;
+
+    for (int32_t li = lrb; li < l_lim; ++li) {
+        const int32_t r_last = nbr_rels[li];
+        for (int32_t fi = frb; fi < f_lim; ++fi) {
+            const int32_t rk = fwd_rels[fi];
+            const int32_t out_i = atomicAdd(out_cnt, 1);
+            if (out_i >= max_out) return;
+            int32_t* dst = out_rules + (int64_t)out_i * (int64_t)stride_r;
+            dst[0] = rk;
+            for (int32_t s = 0; s < L - 1; ++s) dst[1 + s] = body[s];
+            dst[L] = r_last;
+        }
+    }
+}
+
+extern "C" int launch_lhop_mine_walks(
+    int32_t L,
+    int32_t E_fwd,
+    int32_t walks_per_edge,
+    uint64_t seed,
+    const int32_t* d_nbr_indptr,
+    const int32_t* d_nbr_cols,
+    const int32_t* d_nbr_rel_indptr,
+    const int32_t* d_nbr_rels,
+    const int32_t* d_fwd_h,
+    const int32_t* d_fwd_t,
+    const int32_t* d_fwd_rel_indptr,
+    const int32_t* d_fwd_rels,
+    int32_t* d_out_rules,
+    int32_t* d_out_cnt,
+    int32_t max_out
+) {
+    if (E_fwd <= 0 || walks_per_edge <= 0 || L < 2 || L > kMaxHop) return 0;
+    const int64_t total = (int64_t)E_fwd * (int64_t)walks_per_edge;
+    const int threads = 256;
+    const int blocks = (int)((total + threads - 1) / threads);
+    lhop_mine_walks_kernel<<<blocks, threads>>>(
+        L, E_fwd, walks_per_edge, seed,
+        d_nbr_indptr, d_nbr_cols, d_nbr_rel_indptr, d_nbr_rels,
+        d_fwd_h, d_fwd_t, d_fwd_rel_indptr, d_fwd_rels,
+        d_out_rules, d_out_cnt, max_out
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+// Kernel 8: Calibrated GPU L-hop support & hits evaluation over the EXACT same heads
+//           (1 block per candidate rule, 8 warps stride over heads of r_1; iterative DFS
+//           over ERZ CSR checks neural return-hop closure for exact calibrated hits/support).
+__global__ void lhop_eval_support_hits_kernel(
+    int32_t L,
+    int32_t n_cands,
+    int32_t max_heads,
+    int32_t max_paths_per_head,
+    const int32_t* __restrict__ cand_rk,
+    const int32_t* __restrict__ cand_body, // [n_cands * L]
+    const int32_t* __restrict__ rel_heads_indptr, // K + 1
+    const int32_t* __restrict__ rel_heads,
+    const int32_t* __restrict__ ent_rel_indptr,
+    const int32_t* __restrict__ ent_rel_ids,
+    const int32_t* __restrict__ ent_rel_tgt_indptr,
+    const int32_t* __restrict__ ent_rel_tgts,
+    const int32_t* __restrict__ ret_h_indptr,     // N + 1
+    const int32_t* __restrict__ ret_h_t,          // sorted tails per h
+    const int32_t* __restrict__ ret_h_rel_indptr, // per (h, t) -> active rk
+    const int32_t* __restrict__ ret_h_rels,       // sorted rk per (h, t)
+    unsigned long long* __restrict__ out_support,
+    unsigned long long* __restrict__ out_hits
+) {
+    const int32_t c_idx = blockIdx.x;
+    if (c_idx >= n_cands) return;
+
+    const int32_t rk = cand_rk[c_idx];
+    int32_t rels[kMaxHop];
+    for (int32_t s = 0; s < L; ++s) rels[s] = cand_body[(int64_t)c_idx * L + s];
+
+    const int32_t hb = rel_heads_indptr[rels[0]];
+    const int32_t he = rel_heads_indptr[rels[0] + 1];
+    const int32_t n_heads = he - hb;
+    if (n_heads <= 0) return;
+
+    const int32_t head_stride = (n_heads > max_heads) ? ((n_heads + max_heads - 1) / max_heads) : 1;
+    const int32_t warp = threadIdx.x >> 5;
+    const int32_t lane = threadIdx.x & 31;
+    const int32_t num_warps = blockDim.x >> 5;
+
+    unsigned long long local_sup = 0ULL;
+    unsigned long long local_hits = 0ULL;
+
+    int32_t st_cur[kMaxHop];
+    int32_t st_end[kMaxHop];
+
+    for (int32_t hi = warp * head_stride; hi < n_heads; hi += num_warps * head_stride) {
+        const int32_t h = rel_heads[hb + hi];
+        int32_t b0, e0;
+        if (!dyn_lookup_ent_rel_warp(lane, h, rels[0], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, b0, e0))
+            continue;
+
+        const int32_t rtb = ret_h_indptr[h];
+        const int32_t rte = ret_h_indptr[h + 1];
+        const int32_t rt_len = rte - rtb;
+
+        st_cur[0] = b0;
+        st_end[0] = e0;
+        int32_t depth = 0;
+        int32_t paths_seen = 0;
+        int32_t dfs_steps = 0;
+        const int32_t max_dfs_steps = max_paths_per_head * 2;
+
+        while (depth >= 0 && paths_seen < max_paths_per_head && dfs_steps < max_dfs_steps) {
+            if (depth == L - 1) {
+                const int32_t tb = st_cur[depth];
+                const int32_t te = st_end[depth];
+                const int32_t remain = max_paths_per_head - paths_seen;
+                const int32_t lim = (te - tb > remain) ? (tb + remain) : te;
+                for (int32_t ti = tb + lane; ti < lim; ti += 32) {
+                    const int32_t t = ent_rel_tgts[ti];
+                    if (t != h) {
+                        local_sup += 1ULL;
+                        if (rt_len > 0) {
+                            const int32_t tpos = bsearch_i32(ret_h_t + rtb, rt_len, t);
+                            if (tpos >= 0) {
+                                const int32_t rslot = rtb + tpos;
+                                const int32_t rrb = ret_h_rel_indptr[rslot];
+                                const int32_t rre = ret_h_rel_indptr[rslot + 1];
+                                if (bsearch_i32(ret_h_rels + rrb, rre - rrb, rk) >= 0) {
+                                    local_hits += 1ULL;
+                                }
+                            }
+                        }
+                    }
+                }
+                paths_seen += (lim - tb);
+                ++dfs_steps;
+                --depth;
+            } else {
+                if (st_cur[depth] >= st_end[depth]) {
+                    --depth;
+                    continue;
+                }
+                ++dfs_steps;
+                const int32_t x = ent_rel_tgts[st_cur[depth]++];
+                if (x == h) continue;
+                int32_t nb, ne;
+                if (dyn_lookup_ent_rel_warp(lane, x, rels[depth + 1], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, nb, ne)) {
+                    ++depth;
+                    st_cur[depth] = nb;
+                    st_end[depth] = ne;
+                }
+            }
+        }
+    }
+
+    // Warp reduction -> single atomic per warp
+    for (int off = 16; off > 0; off >>= 1) {
+        local_sup += __shfl_down_sync(0xFFFFFFFFu, local_sup, off);
+        local_hits += __shfl_down_sync(0xFFFFFFFFu, local_hits, off);
+    }
+    if (lane == 0) {
+        if (local_sup > 0ULL) atomicAdd(&out_support[c_idx], local_sup * (unsigned long long)head_stride);
+        if (local_hits > 0ULL) atomicAdd(&out_hits[c_idx], local_hits * (unsigned long long)head_stride);
+    }
+}
+
+extern "C" int launch_lhop_eval_support_hits(
+    int32_t L,
+    int32_t n_cands,
+    int32_t max_heads,
+    int32_t max_paths_per_head,
+    const int32_t* d_cand_rk,
+    const int32_t* d_cand_body,
+    const int32_t* d_rel_heads_indptr,
+    const int32_t* d_rel_heads,
+    const int32_t* d_ent_rel_indptr,
+    const int32_t* d_ent_rel_ids,
+    const int32_t* d_ent_rel_tgt_indptr,
+    const int32_t* d_ent_rel_tgts,
+    const int32_t* d_ret_h_indptr,
+    const int32_t* d_ret_h_t,
+    const int32_t* d_ret_h_rel_indptr,
+    const int32_t* d_ret_h_rels,
+    unsigned long long* d_out_support,
+    unsigned long long* d_out_hits
+) {
+    if (n_cands <= 0 || L < 2 || L > kMaxHop) return 0;
+    lhop_eval_support_hits_kernel<<<n_cands, 256>>>(
+        L, n_cands, max_heads, max_paths_per_head,
+        d_cand_rk, d_cand_body, d_rel_heads_indptr, d_rel_heads,
+        d_ent_rel_indptr, d_ent_rel_ids, d_ent_rel_tgt_indptr, d_ent_rel_tgts,
+        d_ret_h_indptr, d_ret_h_t, d_ret_h_rel_indptr, d_ret_h_rels,
+        d_out_support, d_out_hits
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+// Kernel 9: Generalized L-Hop (L = 2..8) Multi-SM Warp-Cooperative Arena Inference Kernel
+//           Writes directly into the shared (c_keys, c_vals) sparse arena using iterative DFS!
+__global__ void query_lhop_arena_kernel(
+    int32_t B,
+    int32_t L,
+    uint32_t ht_cap,
+    const int32_t* __restrict__ q_h,
+    const int32_t* __restrict__ q_r,
+    const int32_t* __restrict__ rk_indptr,
+    const int32_t* __restrict__ body_rels, // [num_rules * L]
+    const float* __restrict__ rule_conf,   // [num_rules] (already scaled by hop_weight_scale)
+    const int32_t* __restrict__ ent_rel_indptr,
+    const int32_t* __restrict__ ent_rel_ids,
+    const int32_t* __restrict__ ent_rel_tgt_indptr,
+    const int32_t* __restrict__ ent_rel_tgts,
+    int32_t* __restrict__ comp_keys,
+    float* __restrict__ comp_vals
+) {
+    const int32_t b = blockIdx.x;
+    if (b >= B) return;
+
+    const uint32_t cap_mask = ht_cap - 1u;
+    const size_t base = (size_t)b * (size_t)ht_cap;
+    int32_t* c_keys = comp_keys + base;
+    float*   c_vals = comp_vals + base;
+
+    const int32_t h = q_h[b];
+    const int32_t rk = q_r[b];
+    const int32_t rb = rk_indptr[rk];
+    const int32_t re = rk_indptr[rk + 1];
+    if (rb >= re) return;
+
+    const int32_t warp_in_block = threadIdx.x >> 5;
+    const int32_t lane = threadIdx.x & 31;
+    const int32_t num_warps = blockDim.x >> 5;
+    const int32_t global_warp = (int32_t)blockIdx.y * num_warps + warp_in_block;
+    const int32_t total_warps = (int32_t)gridDim.y * num_warps;
+
+    int32_t st_cur[kMaxHop];
+    int32_t st_end[kMaxHop];
+    int32_t rels[kMaxHop];
+
+    for (int32_t r_idx = rb + global_warp; r_idx < re; r_idx += total_warps) {
+        const float score = rule_conf[r_idx];
+        const int32_t* rptr = body_rels + (int64_t)r_idx * (int64_t)L;
+        for (int32_t s = 0; s < L; ++s) rels[s] = rptr[s];
+
+        int32_t b0, e0;
+        if (!dyn_lookup_ent_rel_warp(lane, h, rels[0], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, b0, e0))
+            continue;
+
+        st_cur[0] = b0;
+        st_end[0] = e0;
+        int32_t depth = 0;
+
+        while (depth >= 0) {
+            if (depth == L - 1) {
+                const int32_t tb = st_cur[depth];
+                const int32_t te = st_end[depth];
+                for (int32_t ti = tb + lane; ti < te; ti += 32) {
+                    const int32_t t = ent_rel_tgts[ti];
+                    if (t != h) {
+                        arena_ht_update_max_f(c_keys, c_vals, cap_mask, t, score);
+                    }
+                }
+                --depth;
+            } else {
+                if (st_cur[depth] >= st_end[depth]) {
+                    --depth;
+                    continue;
+                }
+                const int32_t x = ent_rel_tgts[st_cur[depth]++];
+                if (x == h) continue;
+                int32_t nb, ne;
+                if (dyn_lookup_ent_rel_warp(lane, x, rels[depth + 1], ent_rel_indptr, ent_rel_ids, ent_rel_tgt_indptr, nb, ne)) {
+                    ++depth;
+                    st_cur[depth] = nb;
+                    st_end[depth] = ne;
+                }
+            }
+        }
+    }
+}
+
+extern "C" int launch_query_lhop_arena(
+    int32_t B,
+    int32_t L,
+    uint32_t ht_cap,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    const int32_t* d_rk_indptr,
+    const int32_t* d_body_rels,
+    const float* d_rule_conf,
+    const int32_t* d_ent_rel_indptr,
+    const int32_t* d_ent_rel_ids,
+    const int32_t* d_ent_rel_tgt_indptr,
+    const int32_t* d_ent_rel_tgts,
+    int32_t* d_comp_keys,
+    float* d_comp_vals
+) {
+    if (B <= 0 || L < 2 || L > kMaxHop) return 0;
+    int split_k = 1;
+    if (B <= 64) split_k = 8;
+    else if (B <= 256) split_k = 4;
+    else if (B <= 1024) split_k = 2;
+    dim3 grid((uint32_t)B, (uint32_t)split_k);
+    query_lhop_arena_kernel<<<grid, 256>>>(
+        B, L, ht_cap, d_q_h, d_q_r,
+        d_rk_indptr, d_body_rels, d_rule_conf,
+        d_ent_rel_indptr, d_ent_rel_ids, d_ent_rel_tgt_indptr, d_ent_rel_tgts,
+        d_comp_keys, d_comp_vals
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
