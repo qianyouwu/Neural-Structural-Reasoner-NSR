@@ -1644,92 +1644,127 @@ class NSRDynamicERZC:
         safe_lim = arena_cap // 3
         deg = self._d_z_deg
         assert deg is not None and deg.numel() == self.N_Z_enc
-        if float(cfg.eta_Z) < 1.0:
-            # Sub-threshold eta_Z lets the R drive alone activate every (e, r) cell of a relation, so
-            # the active population is NOT bounded by the degree of the driving cell: use the exact
-            # dense path for every cell (same rule as run_erz_batch_gpu).
-            tiny_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
-            small_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
-            mid_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
-        else:
-            tiny_lim = min(_TINY_DEG, _SMALL_DEG)
-            tiny_mask = deg <= tiny_lim if tiny_lim > 0 else torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
-            small_mask = (deg > tiny_lim) & (deg <= _SMALL_DEG)
-            mid_mask = (deg > _SMALL_DEG) & (deg <= safe_lim)
-        tiny_idx = torch.nonzero(tiny_mask).squeeze(1)
-        small_idx = torch.nonzero(small_mask).squeeze(1)
-        mid_idx = torch.nonzero(mid_mask).squeeze(1)
+        tiny_lim = min(_TINY_DEG, _SMALL_DEG)
+        all_tiny = (
+            self.N_Z_enc > 0
+            and float(cfg.eta_Z) >= 1.0
+            and tiny_lim > 0
+            and int(deg.max().item()) <= tiny_lim
+        )
+
         parts: List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
         empty_idx = torch.zeros(0, dtype=torch.int64, device=dev)
         bad_tiny_idx = bad_small_idx = bad_mid_idx = empty_idx
         n_tiny_bad = n_small_bad = n_mid_bad = 0
 
-        # (a0) Thread-per-query shared-memory kernel for tiny-degree cells (deg <= 8)
-        if tiny_idx.numel() > 0:
-            q_h = self._d_z_entity[tiny_idx]
-            q_r = self._d_z_rel[tiny_idx]
-            out_cap = max(1, int(deg[tiny_idx].sum().item()))
+        if all_tiny:
+            # Zero-copy, zero-nonzero fast path when EVERY encoded Z-cell has degree <= tiny_lim
+            q_h = self._d_z_entity
+            q_r = self._d_z_rel
+            out_cap = max(1, int(self._d_wzz_cols.numel()))
             out_b, out_e, _out_v, flags = self._run_erz_tiny_records_gpu(
                 q_h, q_r, T=steps, out_cap=out_cap,
                 out_min_val=act_thresh, out_min_inclusive=True,
             )
             bad = flags != 0
-            good = ~bad
             n_tiny_bad = int(bad.sum().item())
             if n_tiny_bad > 0:
+                good = ~bad
                 keep = good[out_b]
                 out_b, out_e = out_b[keep], out_e[keep]
-                bad_tiny_idx = tiny_idx[bad]
-                tiny_idx = tiny_idx[good]
+                bad_tiny_idx = torch.nonzero(bad).squeeze(1)
             if out_b.numel() > 0:
                 parts.append((q_h[out_b], q_r[out_b], out_e))
+            n_tiny_ok = self.N_Z_enc - n_tiny_bad
+            n_small_ok = 0
+            n_mid_ok = 0
+            hub_idx = bad_tiny_idx
+        else:
+            if float(cfg.eta_Z) < 1.0:
+                # Sub-threshold eta_Z lets the R drive alone activate every (e, r) cell of a relation, so
+                # the active population is NOT bounded by the degree of the driving cell: use the exact
+                # dense path for every cell (same rule as run_erz_batch_gpu).
+                tiny_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
+                small_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
+                mid_mask = torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
+            else:
+                tiny_mask = deg <= tiny_lim if tiny_lim > 0 else torch.zeros(self.N_Z_enc, dtype=torch.bool, device=dev)
+                small_mask = (deg > tiny_lim) & (deg <= _SMALL_DEG)
+                mid_mask = (deg > _SMALL_DEG) & (deg <= safe_lim)
+            tiny_idx = torch.nonzero(tiny_mask).squeeze(1)
+            small_idx = torch.nonzero(small_mask).squeeze(1)
+            mid_idx = torch.nonzero(mid_mask).squeeze(1)
 
-        # (a) Warp-per-neuron shared-memory kernel for small-degree cells (8 < deg <= 16)
-        if small_idx.numel() > 0:
-            q_h = self._d_z_entity[small_idx]
-            q_r = self._d_z_rel[small_idx]
-            # In the paper's regime a cell emits at most deg(cell) readouts (its W_ZZ neighbours); the
-            # reservation is only a performance hint - a cell emitting more is flagged and recomputed
-            # by the exact dense path.
-            out_cap = max(1, int(deg[small_idx].sum().item()))
-            out_b, out_e, _out_v, flags = self._run_erz_small_records_gpu(
-                q_h, q_r, T=steps, use_WRR=False, out_cap=out_cap,
-                out_min_val=act_thresh, out_min_inclusive=True,
-            )
-            bad = flags != 0
-            good = ~bad
-            n_small_bad = int(bad.sum().item())
-            if n_small_bad > 0:
-                keep = good[out_b]
-                out_b, out_e = out_b[keep], out_e[keep]
-                bad_small_idx = small_idx[bad]
-                small_idx = small_idx[good]
-            if out_b.numel() > 0:
-                parts.append((q_h[out_b], q_r[out_b], out_e))
+            # (a0) Thread-per-query shared-memory kernel for tiny-degree cells (deg <= 8)
+            if tiny_idx.numel() > 0:
+                q_h = self._d_z_entity[tiny_idx]
+                q_r = self._d_z_rel[tiny_idx]
+                out_cap = max(1, int(deg[tiny_idx].sum().item()))
+                out_b, out_e, _out_v, flags = self._run_erz_tiny_records_gpu(
+                    q_h, q_r, T=steps, out_cap=out_cap,
+                    out_min_val=act_thresh, out_min_inclusive=True,
+                )
+                bad = flags != 0
+                good = ~bad
+                n_tiny_bad = int(bad.sum().item())
+                if n_tiny_bad > 0:
+                    keep = good[out_b]
+                    out_b, out_e = out_b[keep], out_e[keep]
+                    bad_tiny_idx = tiny_idx[bad]
+                    tiny_idx = tiny_idx[good]
+                if out_b.numel() > 0:
+                    parts.append((q_h[out_b], q_r[out_b], out_e))
 
-        # (b) Global-arena kernel (1 block per query) for medium-degree cells
-        if mid_idx.numel() > 0:
-            q_h = self._d_z_entity[mid_idx]
-            q_r = self._d_z_rel[mid_idx]
-            all_b, all_e, _all_v, all_flags = self._run_erz_mid_records_gpu(
-                q_h, q_r, T=steps, use_WRR=False,
-                out_min_val=act_thresh, out_min_inclusive=True,
-            )
-            bad = all_flags != 0
-            good = ~bad
-            n_mid_bad = int(bad.sum().item())
-            if n_mid_bad > 0:
-                keep = good[all_b]
-                all_b, all_e = all_b[keep], all_e[keep]
-                bad_mid_idx = mid_idx[bad]
-                mid_idx = mid_idx[good]
-            if all_b.numel() > 0:
-                parts.append((q_h[all_b], q_r[all_b], all_e))
+            # (a) Warp-per-neuron shared-memory kernel for small-degree cells (8 < deg <= 16)
+            if small_idx.numel() > 0:
+                q_h = self._d_z_entity[small_idx]
+                q_r = self._d_z_rel[small_idx]
+                # In the paper's regime a cell emits at most deg(cell) readouts (its W_ZZ neighbours); the
+                # reservation is only a performance hint - a cell emitting more is flagged and recomputed
+                # by the exact dense path.
+                out_cap = max(1, int(deg[small_idx].sum().item()))
+                out_b, out_e, _out_v, flags = self._run_erz_small_records_gpu(
+                    q_h, q_r, T=steps, use_WRR=False, out_cap=out_cap,
+                    out_min_val=act_thresh, out_min_inclusive=True,
+                )
+                bad = flags != 0
+                good = ~bad
+                n_small_bad = int(bad.sum().item())
+                if n_small_bad > 0:
+                    keep = good[out_b]
+                    out_b, out_e = out_b[keep], out_e[keep]
+                    bad_small_idx = small_idx[bad]
+                    small_idx = small_idx[good]
+                if out_b.numel() > 0:
+                    parts.append((q_h[out_b], q_r[out_b], out_e))
+
+            # (b) Global-arena kernel (1 block per query) for medium-degree cells
+            if mid_idx.numel() > 0:
+                q_h = self._d_z_entity[mid_idx]
+                q_r = self._d_z_rel[mid_idx]
+                all_b, all_e, _all_v, all_flags = self._run_erz_mid_records_gpu(
+                    q_h, q_r, T=steps, use_WRR=False,
+                    out_min_val=act_thresh, out_min_inclusive=True,
+                )
+                bad = all_flags != 0
+                good = ~bad
+                n_mid_bad = int(bad.sum().item())
+                if n_mid_bad > 0:
+                    keep = good[all_b]
+                    all_b, all_e = all_b[keep], all_e[keep]
+                    bad_mid_idx = mid_idx[bad]
+                    mid_idx = mid_idx[good]
+                if all_b.numel() > 0:
+                    parts.append((q_h[all_b], q_r[all_b], all_e))
+
+            n_tiny_ok = int(tiny_idx.numel())
+            n_small_ok = int(small_idx.numel())
+            n_mid_ok = int(mid_idx.numel())
+            hub_idx = torch.nonzero(~(tiny_mask | small_mask | mid_mask)).squeeze(1)
+            if n_tiny_bad + n_small_bad + n_mid_bad > 0:
+                hub_idx = torch.cat([hub_idx, bad_tiny_idx, bad_small_idx, bad_mid_idx])
 
         # (c) Exact dense compacted-CSR fallback for hub cells (+ every saturated arena cell)
-        hub_idx = torch.nonzero(~(tiny_mask | small_mask | mid_mask)).squeeze(1)
-        if n_tiny_bad + n_small_bad + n_mid_bad > 0:
-            hub_idx = torch.cat([hub_idx, bad_tiny_idx, bad_small_idx, bad_mid_idx])
         n_hub = int(hub_idx.numel())
         if n_hub > 0:
             hub_qh = self._d_z_entity[hub_idx]
@@ -1750,9 +1785,9 @@ class NSRDynamicERZC:
             erz_r = torch.zeros(0, dtype=torch.int32, device=dev)
             erz_v = torch.zeros(0, dtype=torch.int32, device=dev)
         routing = {
-            "tiny": int(tiny_idx.numel()),
-            "small": int(tiny_idx.numel()) + int(small_idx.numel()),
-            "mid": int(mid_idx.numel()),
+            "tiny": n_tiny_ok,
+            "small": n_tiny_ok + n_small_ok,
+            "mid": n_mid_ok,
             "hub": n_hub,
             "arena_overflow": n_tiny_bad + n_small_bad + n_mid_bad,
         }
