@@ -1,0 +1,173 @@
+{
+  "s1_biophysical_audit": {
+    "passed": true,
+    "all_binary": true,
+    "no_head_echo": true,
+    "wta_exact": 100,
+    "sparsity": 0.9792271479011377,
+    "synop_ratio": 0.004562757469885801
+  },
+  "s2_static_fidelity": {
+    "passed": true,
+    "sweep": {
+      "IF(leak=1.0,L=20)": {
+        "wrr_mae": 0.0,
+        "wc_max_diff": 0.0,
+        "mean_q_diff": 0.0002484368963229677,
+        "top1_agreement": 1.0
+      },
+      "LIF(leak=0.99,L=20)": {
+        "wrr_mae": 0.0,
+        "wc_max_diff": 0.0,
+        "mean_q_diff": 0.0002484368963229677,
+        "top1_agreement": 1.0
+      }
+    }
+  },
+  "s3_spiking_temporal": {
+    "passed": true,
+    "overlap": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 8
+    },
+    "latest": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 12
+    },
+    "when_mae": 0.00952897218473936,
+    "jitter": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 8
+    },
+    "causal": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 4
+    },
+    "bef_conf": 0.6000000238418579,
+    "aft_conf": 0.0
+  },
+  "s4_spiking_hyperrel_events": {
+    "passed": true,
+    "qual": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 20
+    },
+    "hyperrel": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 8
+    },
+    "event": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 5
+    },
+    "ev_t_err": 0.08064516129032029
+  },
+  "s5_real_noisy_telemetry": {
+    "passed": true,
+    "kinship_static": {
+      "MRR": 0.775,
+      "Hits@1": 0.55,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 20
+    },
+    "kinship_rate": {
+      "MRR": 0.875,
+      "Hits@1": 0.75,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 20
+    },
+    "kinship_spiking": {
+      "MRR": 0.875,
+      "Hits@1": 0.75,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 20
+    },
+    "auroc_rate": 0.782608695652174,
+    "auroc_spiking": 0.782608695652174,
+    "telemetry_kinship": {
+      "total_spikes": 4949,
+      "total_neuron_steps": 1026268,
+      "overall_sparsity": 0.9951776728885632,
+      "total_synops": 23673,
+      "total_dense_macs_equiv": 54639360,
+      "synop_to_dense_ratio": 0.00043325910113149204,
+      "episodes_run": 17,
+      "per_layer": {
+        "B": {
+          "spikes": 759,
+          "neuron_steps": 39100,
+          "firing_rate": 0.019411764705882354,
+          "sparsity": 0.9805882352941176
+        },
+        "C_agent": {
+          "spikes": 1116,
+          "neuron_steps": 571008,
+          "firing_rate": 0.0019544384667114995,
+          "sparsity": 0.9980455615332885
+        },
+        "E": {
+          "spikes": 340,
+          "neuron_steps": 8160,
+          "firing_rate": 0.041666666666666664,
+          "sparsity": 0.9583333333333334
+        },
+        "E_out": {
+          "spikes": 622,
+          "neuron_steps": 8160,
+          "firing_rate": 0.07622549019607844,
+          "sparsity": 0.9237745098039216
+        },
+        "R": {
+          "spikes": 747,
+          "neuron_steps": 8160,
+          "firing_rate": 0.09154411764705882,
+          "sparsity": 0.9084558823529412
+        },
+        "Z": {
+          "spikes": 606,
+          "neuron_steps": 195840,
+          "firing_rate": 0.003094362745098039,
+          "sparsity": 0.996905637254902
+        },
+        "Z_out": {
+          "spikes": 759,
+          "neuron_steps": 195840,
+          "firing_rate": 0.0038756127450980393,
+          "sparsity": 0.9961243872549019
+        }
+      }
+    },
+    "temp_corr_auroc": 1.0,
+    "temp_corr_metrics": {
+      "MRR": 1.0,
+      "Hits@1": 1.0,
+      "Hits@3": 1.0,
+      "Hits@10": 1.0,
+      "n_queries": 8
+    }
+  }
+}

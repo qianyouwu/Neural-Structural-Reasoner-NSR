@@ -46,6 +46,27 @@
   scores = model.query(h, r, time=2022.0, qualifiers={q: v}, use_C_layer=True)
   ```
 
+### `NSR_Spiking_Episodic.py`
+- **作用**：在 `NSR_Dynamic_Episodic.py` 的时间细胞 + 情景绑定 + CLS 睡眠重放基础上，将全部层（`E` / `R` / `Z` / `B` / `T` / `C_agent` / `C_comp`）的神经元替换为生物物理**脉冲神经元（Spiking LIF Neurons）**，实现全链路二值脉冲 `{0, 1}` 通信与事件驱动稀疏计算。
+- **内容**：
+  - **LIF 群体与 `gamma_steps` 伽马振荡窗**：逐微步膜电位泄漏积分与减法复位（`lif_run`），输出严格二值 `{0, 1}` 脉冲序列；自带生物基强度阈值（rheobase）抑制微弱噪声。
+  - **巧合检测脉冲层 `Z` 与生物不应期回声消除**：`V_th^Z = 1.5` 仅在 `E` 与 `R` 脉冲同时到达时发放；Phase 3 发放过的线索 `Z` 细胞自然进入不应期，从而无需人为后处理即消除 `h -> B -> h` 回声。
+  - **双室锥体细胞情景层 `B` + 脉冲时间细胞 `T`**：顶树突整合时间细胞脉冲 `S_T` 与限定符脉冲 `S_Z_qual` 打开 NMDA 平台门控，基树突整合结构 `Z` 脉冲，以事件驱动方式稀疏发放情景脉冲 `S_B`。
+  - **Theta 扫描 + Bi & Poo (1998) 非对称 STDP**：在时间细胞 theta 扫描脉冲时刻上直接计算脉冲时间差 $\Delta t = t_2 - t_1$，自动判别同时期 `OVERLAP`、因果 LTP `BEFORE` 与逆序 LTD `AFTER`。
+  - **首脉冲时间（TTFS）侧向抑制脉冲 WTA**：用 Maass (2000) 首脉冲竞争 + 全局抑制性中间神经元取代 C 层 `argmax`。
+  - **神经形态遥测（`SpikingTelemetry`）**：精确统计逐层二值脉冲数、脉冲稀疏度与事件驱动 SynOps 压缩比。
+- **验证脚本**：`verify_spiking_episodic.py`（5 套件端到端对比 Static vs Rate vs Spiking + 真实 `KINSHIP_1990` 与 4 时代时间戳篡改），结果输出至 `Results/verify_spiking_episodic.json`。
+- **使用**：
+  ```python
+  from NSR_Spiking_Episodic import NSRSpikingConfig, NSRSpikingEpisodic
+  cfg = NSRSpikingConfig(gamma_steps=20, lif_leak=0.99, num_time_cells=32)
+  model = NSRSpikingEpisodic(N, M, cfg)
+  model.encode_temporal_facts(facts)
+  model.sleep_replay_consolidate()
+  scores = model.query(h, r, time=2021.0, use_C_layer=True)
+  print(model.get_spike_telemetry())
+  ```
+
 ### `NSR_Simplified.py`
 - **作用**：效果与 `NSR_Fake_C_Dynamic_V2.py` 等价的快速实现。
 - **内容**：保留 V2 的 C 层规则学习/推理逻辑，但把 ERZ 动力学替换为等价的邻接表查询。
@@ -225,3 +246,4 @@
 | 2026-07-26 | 精简 `Interpretability/Interpre_Results.md` 的 reviewer-facing Part I，仅保留扩展 rebuttal、指标直观含义和主结果表；将指标公式及完整解释移入中文 Part II。 |
 | 2026-12-07 | 新增 `NSR_Dynamic_Episodic.py` 与 `verify_dynamic_episodic.py`（分支 `feat/episodic-time-cells`）：在忠实动力学 `NSR_Dynamic.py` 上引入海马体时间细胞（Time Cells）、情景绑定层（Episodic Binding `B`）、三相时序 C 层（`OVERLAP`/`BEFORE`/`AFTER`）及快学慢整合睡眠重放（CLS Sleep Replay），打通静态、时序、超关系、事件级（n-ary）与带噪声真实世界知识推理，同时在静态干净图上与 `NSR_Dynamic.py` 保持 `0.00e+00` 严格等价。 |
 | 2026-12-07 | 新增 `stress_test_episodic_robustness.py` 7 套件复杂结构与鲁棒性压测，并对 `NSR_Dynamic_Episodic.py` 完成鲁棒性加固：修复区间外查询时间细胞除法归一化泄漏与 `before`/`after` 越界边界、补齐 `PHASE_OVERLAP` 几何路径评分一致性、新增多峰时间解码 `time_modes`，以及零出度快退与精确非关联排除缓存（提速 ~2.7× 且误差 `0.00e+00`）。 |
+| 2026-12-07 | 存档速率版标签 `archive/episodic-rate-v1` 并新建分支 `feat/spiking-episodic-nsr`，新增脉冲版 `NSR_Spiking_Episodic.py` 与 `verify_spiking_episodic.py`：全层替换为二值 `{0,1}` LIF 脉冲神经元，实现巧合检测 `Z` + 生物不应期回声消除、双室锥体细胞 NMDA 门控 `B`、Theta 扫描 Bi & Poo (1998) 非对称 STDP、TTFS 侧向抑制脉冲 WTA 与神经形态 SynOps/稀疏度遥测。 |
