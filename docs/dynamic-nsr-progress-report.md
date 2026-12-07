@@ -1,6 +1,7 @@
 # NSR 完整神经动力学模型 GPU 加速、聚合机制修正与实验分析报告
 
-**作者**：巫谦佑 ｜ **日期**：2026-12-07 ｜ **分支**：`gpu-iteration-baseline` ｜ **环境**：单卡 RTX 3060 Laptop（6 GB, CUDA 13.0）｜ **评测**：论文 5 随机种子 `[42–46]`（Appendix C.3 & C.5 `Uniform(0, 1e-6)` 并列打破）
+**作者**：巫谦佑 ｜ **日期**：2026-12-07 ｜ **仓库**：https://github.com/qianyouwu/Neural-Structural-Reasoner-NSR （主分支 `gpu-iteration-baseline`）  
+**环境**：单卡 RTX 3060 Laptop（6 GB, CUDA 13.0）｜ **评测**：论文 5 随机种子 `[42–46]`（Appendix C.3 & C.5 `Uniform(0, 1e-6)` 并列打破）
 
 ---
 
