@@ -153,6 +153,9 @@ def _get_dyn_lib() -> ctypes.CDLL:
     ]
     lib.launch_erz_faithful_sparse_batch.restype = ctypes.c_int
 
+    lib.launch_erz_faithful_sparse_batch_sum.argtypes = lib.launch_erz_faithful_sparse_batch.argtypes
+    lib.launch_erz_faithful_sparse_batch_sum.restype = ctypes.c_int
+
     lib.launch_erz_faithful_small_batch.argtypes = [
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
         ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float,
@@ -165,6 +168,9 @@ def _get_dyn_lib() -> ctypes.CDLL:
         vp,
     ]
     lib.launch_erz_faithful_small_batch.restype = ctypes.c_int
+
+    lib.launch_erz_faithful_small_batch_sum.argtypes = lib.launch_erz_faithful_small_batch.argtypes
+    lib.launch_erz_faithful_small_batch_sum.restype = ctypes.c_int
 
     lib.launch_erz_faithful_tiny_batch.argtypes = [
         ctypes.c_int32, ctypes.c_int32,
@@ -242,6 +248,9 @@ def _get_dyn_lib() -> ctypes.CDLL:
         vp, vp,
     ]
     lib.launch_query_lhop_arena.restype = ctypes.c_int
+
+    lib.launch_query_lhop_arena_sum.argtypes = lib.launch_query_lhop_arena.argtypes
+    lib.launch_query_lhop_arena_sum.restype = ctypes.c_int
 
     lib.launch_csr_row_topk_f32.argtypes = [
         ctypes.c_int32, ctypes.c_int32, vp, vp, vp, vp, vp,
@@ -749,6 +758,7 @@ class NSRDynamicERZC:
         use_WRR: bool,
         min_val: float = 0.0,
         min_inclusive: bool = False,
+        sum_readout: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Batched exact T-step ERZ over compacted Z-neurons returning GPU (b, e, v) records."""
         dev = self.device
@@ -855,10 +865,15 @@ class NSRDynamicERZC:
                     assert X_Z is not None
                     readout = torch.zeros((self.N, B), dtype=torch.float32, device=dev)
                     idx_exp = z_ent_l[nz_z][:, None].expand(-1, B)
-                    readout.scatter_reduce_(0, idx_exp, X_Z[nz_z], reduce="amax", include_self=True)
-                    X_E_new = torch.clamp(readout - eta_E, 0.0, 1.0)
-                    if give_e:
-                        X_E_new = torch.clamp(X_E_new + I_E, 0.0, 1.0)
+                    if sum_readout and step == int(T):
+                        ro = torch.clamp(X_Z[nz_z] - eta_E, 0.0, 1.0)
+                        readout.scatter_reduce_(0, idx_exp, ro, reduce="sum", include_self=True)
+                        X_E_new = (readout + I_E) if give_e else readout
+                    else:
+                        readout.scatter_reduce_(0, idx_exp, X_Z[nz_z], reduce="amax", include_self=True)
+                        X_E_new = torch.clamp(readout - eta_E, 0.0, 1.0)
+                        if give_e:
+                            X_E_new = torch.clamp(X_E_new + I_E, 0.0, 1.0)
                     xe_nz_next = True
 
                 # (3) R(t+1) = clip((W_RR @ X_R(t) if do_wrr else 0) + inp_R, 0, 1) [dead on final step]
@@ -1026,6 +1041,7 @@ class NSRDynamicERZC:
         use_WRR: bool,
         out_min_val: float,
         out_min_inclusive: bool,
+        sum_readout: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Global-arena ERZ kernel (nsr_dynamic_scalable.cu, kernel 1: 1 block of 256 threads per query).
 
@@ -1072,7 +1088,12 @@ class NSRDynamicERZC:
             out_cnt = torch.zeros(1, dtype=torch.int32, device=dev)
             flags = torch.zeros(B, dtype=torch.int32, device=dev)
 
-            rc = dyn_lib.launch_erz_faithful_sparse_batch(
+            launch_sparse = (
+                dyn_lib.launch_erz_faithful_sparse_batch_sum
+                if sum_readout
+                else dyn_lib.launch_erz_faithful_sparse_batch
+            )
+            rc = launch_sparse(
                 B, self.K, int(T), arena_cap,
                 float(cfg.eta_Z), float(cfg.eta_E), float(cfg.T_thresh), float(cfg.b_bias),
                 int(cfg.i_e_delay), 1 if cfg.hold_R_until_e_delay else 0,
@@ -1152,6 +1173,7 @@ class NSRDynamicERZC:
         out_cap: int,
         out_min_val: float,
         out_min_inclusive: bool,
+        sum_readout: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Warp-per-neuron shared-memory ERZ kernel (nsr_dynamic_scalable.cu, kernel 3).
 
@@ -1190,7 +1212,12 @@ class NSRDynamicERZC:
                 p_xrn: Optional[int] = xr_n.data_ptr()
             else:
                 p_xr = p_xrn = None
-            rc = dyn_lib.launch_erz_faithful_small_batch(
+            launch_small = (
+                dyn_lib.launch_erz_faithful_small_batch_sum
+                if sum_readout
+                else dyn_lib.launch_erz_faithful_small_batch
+            )
+            rc = launch_small(
                 n, K, int(T),
                 float(cfg.eta_Z), float(cfg.eta_E), float(cfg.T_thresh), float(cfg.b_bias),
                 int(cfg.i_e_delay), 1 if cfg.hold_R_until_e_delay else 0,
@@ -1225,6 +1252,7 @@ class NSRDynamicERZC:
         *,
         T: int,
         use_WRR: bool,
+        sum_readout: bool = False,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Run literal T-step faithful ERZ dynamics for GPU tensors (q_h_all, q_r_all) and return flat GPU records."""
         B = int(q_h_all.numel())
@@ -1301,7 +1329,7 @@ class NSRDynamicERZC:
             qr = q_r_all[small_idx]
             out_b, out_e, out_v, flags = self._run_erz_small_records_gpu(
                 qh, qr, T=T, use_WRR=use_WRR, out_cap=n_s * _SMALL_MAX_OUT,
-                out_min_val=0.0, out_min_inclusive=False,
+                out_min_val=0.0, out_min_inclusive=False, sum_readout=sum_readout,
             )
             if bool((flags != 0).any().item()):
                 bad = flags != 0
@@ -1319,7 +1347,7 @@ class NSRDynamicERZC:
             qr = q_r_all[mid_idx]
             all_b, all_e, all_v, all_flags = self._run_erz_mid_records_gpu(
                 qh, qr, T=T, use_WRR=use_WRR,
-                out_min_val=0.0, out_min_inclusive=False,
+                out_min_val=0.0, out_min_inclusive=False, sum_readout=sum_readout,
             )
             if bool((all_flags != 0).any().item()):
                 bad = all_flags != 0
@@ -1337,7 +1365,7 @@ class NSRDynamicERZC:
         if hub_idx.numel() > 0:
             hb, he, hv = self._run_erz_hub_compacted_records_gpu(
                 q_h_all[hub_idx], q_r_all[hub_idx], T=T, use_WRR=use_WRR,
-                min_val=0.0, min_inclusive=False,
+                min_val=0.0, min_inclusive=False, sum_readout=sum_readout,
             )
             if hb.numel() > 0:
                 parts_b.append(hub_idx[hb].to(torch.int32))
@@ -1357,6 +1385,7 @@ class NSRDynamicERZC:
         *,
         T: Optional[int] = None,
         use_WRR: bool = True,
+        sum_readout: bool = False,
     ) -> List[Dict[int, float]]:
         """Execute literal T-step faithful ERZ dynamics for a batch of (h, r) queries on GPU.
 
@@ -1375,7 +1404,9 @@ class NSRDynamicERZC:
         dev = self.device
         q_h = torch.tensor([p[0] for p in pairs], dtype=torch.int32, device=dev)
         q_r = torch.tensor([p[1] for p in pairs], dtype=torch.int32, device=dev)
-        out_b, out_e, out_v = self._run_erz_batch_records_gpu(q_h, q_r, T=steps, use_WRR=use_WRR)
+        out_b, out_e, out_v = self._run_erz_batch_records_gpu(
+            q_h, q_r, T=steps, use_WRR=use_WRR, sum_readout=sum_readout
+        )
         return _records_to_dicts(out_b, out_e, out_v, len(pairs))
 
     @torch.no_grad()
@@ -1517,21 +1548,26 @@ class NSRDynamicERZC:
         *,
         T: Optional[int] = None,
         use_WRR: bool = True,
+        sum_readout: bool = False,
         recorder: Optional[Dict[str, Any]] = None,
     ) -> Dict[int, float]:
         h, r = int(h), int(r)
         steps = int(self.cfg.T_infer if T is None else T)
-        if recorder is not None:
+        if recorder is not None and not sum_readout:
             return self._run_erz_record_sparse_gpu(h, r, T=steps, use_WRR=bool(use_WRR), recorder=recorder)
-        key = (h, r, steps, bool(use_WRR), float(self.cfg.T_thresh))
-        if self.cfg.enable_erz_cache:
-            cached = self._erz_cache.get(key)
-            if cached is not None:
-                return cached
-        scores = self.run_erz_batch_gpu([(h, r)], T=steps, use_WRR=bool(use_WRR))[0]
-        if self.cfg.enable_erz_cache:
-            self._erz_cache[key] = scores
-        return scores
+        if not sum_readout:
+            key = (h, r, steps, bool(use_WRR), float(self.cfg.T_thresh))
+            if self.cfg.enable_erz_cache:
+                cached = self._erz_cache.get(key)
+                if cached is not None:
+                    return cached
+            scores = self.run_erz_batch_gpu([(h, r)], T=steps, use_WRR=bool(use_WRR), sum_readout=False)[0]
+            if self.cfg.enable_erz_cache:
+                self._erz_cache[key] = scores
+            return scores
+        if recorder is not None:
+            self._run_erz_record_sparse_gpu(h, r, T=steps, use_WRR=bool(use_WRR), recorder=recorder)
+        return self.run_erz_batch_gpu([(h, r)], T=steps, use_WRR=bool(use_WRR), sum_readout=True)[0]
 
     # ------------------------------------------------------------------
     # 4. Faithful Neural C-Layer Learning (Real GPU ERZ + Real Return Hop + 4-Step C)
@@ -3027,12 +3063,17 @@ class NSRDynamicERZC:
         max_hop: Optional[int] = None,
         recorder: Optional[Dict[str, Any]] = None,
     ) -> Dict[int, float]:
-        scores_direct = self._query_single(h, r_k, T=T, use_WRR=use_WRR, recorder=recorder)
+        if agg_mode not in ("max", "add", "sum"):
+            raise ValueError("agg_mode must be 'max', 'add', or 'sum'")
+        is_full_sum = (agg_mode == "sum")
+        scores_direct = self._query_single(
+            h, r_k, T=T, use_WRR=use_WRR, sum_readout=is_full_sum, recorder=recorder
+        )
         verified_rules = self._run_wta_batch_gpu(r_k, top_rules_fraction, recorder=recorder)
         t_key = float(self.cfg.T_thresh)
 
         scores_comp: Dict[int, float] = {}
-        # 2-hop ERZ execution (exact original path)
+        # 2-hop ERZ execution (exact original path; full path summation under agg_mode="sum")
         self._ensure_erz_cached_batch([(h, r_i) for r_i, _, _ in verified_rules], T=T)
         hop2_needed = []
         for r_i, r_j, _ in verified_rules:
@@ -3054,7 +3095,9 @@ class NSRDynamicERZC:
                     if t == h or sc_xt <= 0.0:
                         continue
                     ps = float(sc_hx) * float(sc_xt) * conf
-                    if ps > scores_comp.get(t, 0.0):
+                    if is_full_sum:
+                        scores_comp[t] = scores_comp.get(t, 0.0) + ps
+                    elif ps > scores_comp.get(t, 0.0):
                         scores_comp[t] = ps
                     if c_paths is not None:
                         c_paths.append({
@@ -3082,7 +3125,7 @@ class NSRDynamicERZC:
                 self._ensure_erz_cached_batch([(h, rels[0]) for rels, _ in mh_rules], T=T)
                 for rels, conf in mh_rules:
                     scaled_conf = float(np.float32(conf * scale))
-                    # frontier: node -> (best_prod_score, entity_chain, hop_scores)
+                    # frontier: node -> (accumulated_or_best_prefix_score, entity_chain, hop_scores)
                     frontier: Dict[int, Tuple[float, List[int], List[float]]] = {h: (1.0, [int(h)], [])}
                     for s_idx, r_s in enumerate(rels):
                         if not frontier:
@@ -3098,7 +3141,9 @@ class NSRDynamicERZC:
                                 prod_sc = pref_sc * float(sc_uv)
                                 if is_last:
                                     ps = prod_sc * scaled_conf
-                                    if ps > scores_comp.get(v, 0.0):
+                                    if is_full_sum:
+                                        scores_comp[v] = scores_comp.get(v, 0.0) + ps
+                                    elif ps > scores_comp.get(v, 0.0):
                                         scores_comp[v] = ps
                                     if c_paths is not None:
                                         c_paths.append({
@@ -3113,7 +3158,12 @@ class NSRDynamicERZC:
                                         })
                                 else:
                                     prev_best = nxt_frontier.get(v)
-                                    if prev_best is None or prod_sc > prev_best[0]:
+                                    if is_full_sum:
+                                        if prev_best is None:
+                                            nxt_frontier[v] = (prod_sc, chain_e + [int(v)], chain_s + [float(sc_uv)])
+                                        else:
+                                            nxt_frontier[v] = (prev_best[0] + prod_sc, prev_best[1], prev_best[2])
+                                    elif prev_best is None or prod_sc > prev_best[0]:
                                         nxt_frontier[v] = (prod_sc, chain_e + [int(v)], chain_s + [float(sc_uv)])
                         frontier = nxt_frontier
 
@@ -3127,12 +3177,12 @@ class NSRDynamicERZC:
             for t, sc in scores_comp.items():
                 if sc > scores.get(t, 0.0):
                     scores[t] = sc
-        elif agg_mode == "add":
+        elif agg_mode in ("add", "sum"):
             a = float(alpha)
             for t, sc in scores_comp.items():
                 scores[t] = scores.get(t, 0.0) + a * sc
         else:
-            raise ValueError("agg_mode must be 'max' or 'add'")
+            raise ValueError("agg_mode must be 'max', 'add', or 'sum'")
         return scores
 
     def query(
@@ -3158,7 +3208,10 @@ class NSRDynamicERZC:
                 agg_mode=agg_mode, alpha=alpha_val,
                 top_rules_fraction=top_rules_fraction, max_hop=max_hop, recorder=recorder,
             )
-        return self._query_single(int(h), int(r), T=steps, use_WRR=bool(use_WRR), recorder=recorder)
+        return self._query_single(
+            int(h), int(r), T=steps, use_WRR=bool(use_WRR),
+            sum_readout=(agg_mode == "sum"), recorder=recorder,
+        )
 
     # ------------------------------------------------------------------
     # 7. Batched GPU Faithful Inference: Pure-GPU Tensor / Top-K / Eval + Dict Compat APIs
@@ -3186,8 +3239,9 @@ class NSRDynamicERZC:
           * ``entities``: int32[NNZ]   — strictly sorted ascending within each query row
           * ``scores``:   float32[NNZ] (``max``) or float64[NNZ] (``add``)
         """
-        if agg_mode not in ("max", "add"):
-            raise ValueError("agg_mode must be 'max' or 'add'")
+        if agg_mode not in ("max", "add", "sum"):
+            raise ValueError("agg_mode must be 'max', 'add', or 'sum'")
+        is_full_sum = (agg_mode == "sum")
         steps = int(self.cfg.T_infer if T is None else T)
         alpha_val = float(self.cfg.alpha if alpha is None else alpha)
         dev = self.device
@@ -3226,7 +3280,9 @@ class NSRDynamicERZC:
             return indptr, re.contiguous(), rv.contiguous()
 
         # 1. Real 5-step ERZ direct + W_RR dynamics on GPU
-        dir_b, dir_e, dir_v = self._run_erz_batch_records_gpu(d_q_h, d_q_r, T=steps, use_WRR=use_WRR)
+        dir_b, dir_e, dir_v = self._run_erz_batch_records_gpu(
+            d_q_h, d_q_r, T=steps, use_WRR=use_WRR, sum_readout=is_full_sum
+        )
         if not use_C_layer or self._d_erz_ent_rel_indptr is None:
             dv = dir_v if agg_mode == "max" else dir_v.to(torch.float64)
             return _pack_sorted_csr(dir_b, dir_e, dv, already_sorted=False)
@@ -3246,7 +3302,9 @@ class NSRDynamicERZC:
         c_keys = c_keys_buf[:B]
         c_vals = c_vals_buf[:B]
 
-        rc = _get_scalable_lib().launch_query_sparse_arena_device(
+        slib = _get_scalable_lib()
+        launch_c2 = slib.launch_query_sparse_arena_sum_device if is_full_sum else slib.launch_query_sparse_arena_device
+        rc = launch_c2(
             B, self.K, ht_cap,
             d_q_h.data_ptr(), d_q_r.data_ptr(),
             0, 1, 0, 1.0,
@@ -3275,7 +3333,8 @@ class NSRDynamicERZC:
                 if pack_gpu is None or pack_gpu[2].numel() == 0:
                     continue
                 d_rk_ip, d_body_flat, d_sc_cf = pack_gpu
-                rc = dyn_lib.launch_query_lhop_arena(
+                launch_lh = dyn_lib.launch_query_lhop_arena_sum if is_full_sum else dyn_lib.launch_query_lhop_arena
+                rc = launch_lh(
                     B, L, ht_cap,
                     d_q_h.data_ptr(), d_q_r.data_ptr(),
                     d_rk_ip.data_ptr(), d_body_flat.data_ptr(), d_sc_cf.data_ptr(),

@@ -126,6 +126,7 @@ __device__ __forceinline__ void ht_max_f(
 //      - X_Z_keys/vals (sparse open-addressing table of capacity arena_cap)
 //    Runs the LITERAL T-step ERZ equations over compacted encoded Z-neurons!
 // ============================================================================
+template <bool SUM_FINAL_READOUT = false>
 __global__ void erz_faithful_sparse_batch_kernel(
     int32_t B,
     int32_t K,
@@ -332,7 +333,15 @@ __global__ void erz_faithful_sparse_batch_kernel(
                 if (z_act > 0.0f) {
                     const float ro = gated_relu_f(z_act, eta_E);
                     if (ro > 0.0f) {
-                        ht_max_f(xe_nk, xe_nv, mask, z_entity[z_id], ro);
+                        if constexpr (SUM_FINAL_READOUT) {
+                            if (step == T) {
+                                if (!ht_add_f(xe_nk, xe_nv, mask, z_entity[z_id], ro)) ovf = true;
+                            } else {
+                                ht_max_f(xe_nk, xe_nv, mask, z_entity[z_id], ro);
+                            }
+                        } else {
+                            ht_max_f(xe_nk, xe_nv, mask, z_entity[z_id], ro);
+                        }
                     }
                 }
             }
@@ -345,10 +354,12 @@ __global__ void erz_faithful_sparse_batch_kernel(
         }
         __syncthreads();
 
-        // Clip X_E_new to [0, 1]
-        for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
-            if (xe_nk[i] >= 0) {
-                xe_nv[i] = clip01_f(xe_nv[i]);
+        // Clip X_E_new to [0, 1] (skipped at final step when SUM_FINAL_READOUT preserves spatial sum)
+        if (!SUM_FINAL_READOUT || step < T) {
+            for (uint32_t i = threadIdx.x; i < arena_cap; i += blockDim.x) {
+                if (xe_nk[i] >= 0) {
+                    xe_nv[i] = clip01_f(xe_nv[i]);
+                }
             }
         }
 
@@ -512,7 +523,70 @@ extern "C" int launch_erz_faithful_sparse_batch(
 ) {
     if (B <= 0) return 0;
     const int threads = 256;
-    erz_faithful_sparse_batch_kernel<<<B, threads>>>(
+    erz_faithful_sparse_batch_kernel<false><<<B, threads>>>(
+        B, K, T, arena_cap,
+        eta_Z, eta_E, T_thresh, b_bias,
+        i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value, use_WRR,
+        d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum,
+        d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
+        d_wzz_indptr, d_wzz_cols, d_wzz_vals,
+        d_xe_keys, d_xe_vals, d_xe_next_keys, d_xe_next_vals,
+        d_xz_keys, d_xz_vals, d_xz_next_keys, d_xz_next_vals,
+        d_xr, d_xr_next,
+        d_out_b, d_out_e, d_out_v, d_out_cnt,
+        out_min_val, out_min_inclusive,
+        d_overflow_flags
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_erz_faithful_sparse_batch_sum(
+    int32_t B,
+    int32_t K,
+    int32_t T,
+    uint32_t arena_cap,
+    float eta_Z,
+    float eta_E,
+    float T_thresh,
+    float b_bias,
+    int32_t i_e_delay,
+    int32_t hold_R_until_e_delay,
+    int32_t inhibit_R_from,
+    float inhibit_value,
+    int32_t use_WRR,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    const float* d_W_RR_T,
+    float w_rr_max_row_sum,
+    const int32_t* d_z_entity,
+    const int32_t* d_z_rel,
+    const float* d_z_wr_val,
+    const int32_t* d_ent_z_indptr,
+    const int32_t* d_wzz_indptr,
+    const int32_t* d_wzz_cols,
+    const float* d_wzz_vals,
+    int32_t* d_xe_keys,
+    float* d_xe_vals,
+    int32_t* d_xe_next_keys,
+    float* d_xe_next_vals,
+    int32_t* d_xz_keys,
+    float* d_xz_vals,
+    int32_t* d_xz_next_keys,
+    float* d_xz_next_vals,
+    float* d_xr,
+    float* d_xr_next,
+    int32_t* d_out_b,
+    int32_t* d_out_e,
+    float* d_out_v,
+    int32_t* d_out_cnt,
+    float out_min_val,
+    int32_t out_min_inclusive,
+    int32_t* d_overflow_flags
+) {
+    if (B <= 0) return 0;
+    const int threads = 256;
+    erz_faithful_sparse_batch_kernel<true><<<B, threads>>>(
         B, K, T, arena_cap,
         eta_Z, eta_E, T_thresh, b_bias,
         i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value, use_WRR,
@@ -714,7 +788,7 @@ __device__ __forceinline__ bool sm_ht_max_f(int32_t* keys, float* vals, int32_t 
     return false;
 }
 
-template <bool USE_WRR>
+template <bool USE_WRR, bool SUM_FINAL_READOUT = false>
 __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
     int32_t B,
     int32_t K,
@@ -934,7 +1008,15 @@ __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
                 if (z_act > 0.0f) {
                     const float ro = gated_relu_f(z_act, eta_E);
                     if (ro > 0.0f) {
-                        if (!sm_ht_max_f(xe_nk, xe_nv, z_entity[z_id], ro)) ovf = true;
+                        if constexpr (SUM_FINAL_READOUT) {
+                            if (step == T) {
+                                if (!sm_ht_add_f(xe_nk, xe_nv, z_entity[z_id], ro)) ovf = true;
+                            } else {
+                                if (!sm_ht_max_f(xe_nk, xe_nv, z_entity[z_id], ro)) ovf = true;
+                            }
+                        } else {
+                            if (!sm_ht_max_f(xe_nk, xe_nv, z_entity[z_id], ro)) ovf = true;
+                        }
                     }
                 }
             }
@@ -947,9 +1029,11 @@ __global__ void __launch_bounds__(256) erz_faithful_small_batch_kernel(
         }
         __syncwarp();
 
-        // Clip X_E_new to [0, 1]
-        for (uint32_t i = lane; i < kSmCap; i += 32) {
-            if (xe_nk[i] >= 0) xe_nv[i] = clip01_f(xe_nv[i]);
+        // Clip X_E_new to [0, 1] (skipped at final step when SUM_FINAL_READOUT preserves spatial sum)
+        if (!SUM_FINAL_READOUT || step < T) {
+            for (uint32_t i = lane; i < kSmCap; i += 32) {
+                if (xe_nk[i] >= 0) xe_nv[i] = clip01_f(xe_nv[i]);
+            }
         }
 
         // (3) R(t+1) = clip((W_RR @ X_R(t) if use_WRR else 0) + inp_R, 0, 1)
@@ -1087,7 +1171,7 @@ extern "C" int launch_erz_faithful_small_batch(
     const int threads = 256;
     const int blocks = (B + kSmallWarps - 1) / kSmallWarps;
     if (use_WRR) {
-        erz_faithful_small_batch_kernel<true><<<blocks, threads>>>(
+        erz_faithful_small_batch_kernel<true, false><<<blocks, threads>>>(
             B, K, T, eta_Z, eta_E, T_thresh, b_bias,
             i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
             d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum, d_xr, d_xr_next,
@@ -1097,7 +1181,70 @@ extern "C" int launch_erz_faithful_small_batch(
             out_min_val, out_min_inclusive, d_overflow_flags
         );
     } else {
-        erz_faithful_small_batch_kernel<false><<<blocks, threads>>>(
+        erz_faithful_small_batch_kernel<false, false><<<blocks, threads>>>(
+            B, K, T, eta_Z, eta_E, T_thresh, b_bias,
+            i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
+            d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum, d_xr, d_xr_next,
+            d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
+            d_wzz_indptr, d_wzz_cols, d_wzz_vals,
+            d_out_b, d_out_e, d_out_v, d_out_cnt, out_cap,
+            out_min_val, out_min_inclusive, d_overflow_flags
+        );
+    }
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_erz_faithful_small_batch_sum(
+    int32_t B,
+    int32_t K,
+    int32_t T,
+    float eta_Z,
+    float eta_E,
+    float T_thresh,
+    float b_bias,
+    int32_t i_e_delay,
+    int32_t hold_R_until_e_delay,
+    int32_t inhibit_R_from,
+    float inhibit_value,
+    int32_t use_WRR,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    const float* d_W_RR_T,
+    float w_rr_max_row_sum,
+    float* d_xr,
+    float* d_xr_next,
+    const int32_t* d_z_entity,
+    const int32_t* d_z_rel,
+    const float* d_z_wr_val,
+    const int32_t* d_ent_z_indptr,
+    const int32_t* d_wzz_indptr,
+    const int32_t* d_wzz_cols,
+    const float* d_wzz_vals,
+    int32_t* d_out_b,
+    int32_t* d_out_e,
+    float* d_out_v,
+    int32_t* d_out_cnt,
+    int32_t out_cap,
+    float out_min_val,
+    int32_t out_min_inclusive,
+    int32_t* d_overflow_flags
+) {
+    if (B <= 0) return 0;
+    const int threads = 256;
+    const int blocks = (B + kSmallWarps - 1) / kSmallWarps;
+    if (use_WRR) {
+        erz_faithful_small_batch_kernel<true, true><<<blocks, threads>>>(
+            B, K, T, eta_Z, eta_E, T_thresh, b_bias,
+            i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
+            d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum, d_xr, d_xr_next,
+            d_z_entity, d_z_rel, d_z_wr_val, d_ent_z_indptr,
+            d_wzz_indptr, d_wzz_cols, d_wzz_vals,
+            d_out_b, d_out_e, d_out_v, d_out_cnt, out_cap,
+            out_min_val, out_min_inclusive, d_overflow_flags
+        );
+    } else {
+        erz_faithful_small_batch_kernel<false, true><<<blocks, threads>>>(
             B, K, T, eta_Z, eta_E, T_thresh, b_bias,
             i_e_delay, hold_R_until_e_delay, inhibit_R_from, inhibit_value,
             d_q_h, d_q_r, d_W_RR_T, w_rr_max_row_sum, d_xr, d_xr_next,
@@ -2050,6 +2197,32 @@ __device__ __forceinline__ void arena_ht_update_max_f(
     }
 }
 
+__device__ __forceinline__ void arena_ht_update_add_f(
+    int32_t* keys,
+    float* vals,
+    uint32_t cap_mask,
+    int32_t ent,
+    float score
+) {
+    uint32_t slot = hash_i32(ent, cap_mask);
+    for (uint32_t probe = 0; probe <= cap_mask; ++probe) {
+        int32_t cur = keys[slot];
+        if (cur == ent) {
+            atomicAdd(&vals[slot], score);
+            return;
+        }
+        if (cur == -1) {
+            int32_t prev = atomicCAS(&keys[slot], -1, ent);
+            if (prev == -1 || prev == ent) {
+                atomicAdd(&vals[slot], score);
+                return;
+            }
+        }
+        slot = (slot + 1u) & cap_mask;
+        if (probe > 128) return;
+    }
+}
+
 // Kernel 7: Return-hop-guided GPU L-hop closed-loop rule discovery over ERZ CSR (L = 3..8)
 __global__ void lhop_mine_walks_kernel(
     int32_t L,
@@ -2323,6 +2496,7 @@ extern "C" int launch_lhop_eval_support_hits(
 
 // Kernel 9: Generalized L-Hop (L = 2..8) Multi-SM Warp-Cooperative Arena Inference Kernel
 //           Writes directly into the shared (c_keys, c_vals) sparse arena using iterative DFS!
+template <bool SUM_COMP = false>
 __global__ void query_lhop_arena_kernel(
     int32_t B,
     int32_t L,
@@ -2383,7 +2557,8 @@ __global__ void query_lhop_arena_kernel(
                 for (int32_t ti = tb + lane; ti < te; ti += 32) {
                     const int32_t t = ent_rel_tgts[ti];
                     if (t != h) {
-                        arena_ht_update_max_f(c_keys, c_vals, cap_mask, t, score);
+                        if constexpr (SUM_COMP) arena_ht_update_add_f(c_keys, c_vals, cap_mask, t, score);
+                        else arena_ht_update_max_f(c_keys, c_vals, cap_mask, t, score);
                     }
                 }
                 --depth;
@@ -2427,7 +2602,39 @@ extern "C" int launch_query_lhop_arena(
     else if (B <= 256) split_k = 4;
     else if (B <= 1024) split_k = 2;
     dim3 grid((uint32_t)B, (uint32_t)split_k);
-    query_lhop_arena_kernel<<<grid, 256>>>(
+    query_lhop_arena_kernel<false><<<grid, 256>>>(
+        B, L, ht_cap, d_q_h, d_q_r,
+        d_rk_indptr, d_body_rels, d_rule_conf,
+        d_ent_rel_indptr, d_ent_rel_ids, d_ent_rel_tgt_indptr, d_ent_rel_tgts,
+        d_comp_keys, d_comp_vals
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_query_lhop_arena_sum(
+    int32_t B,
+    int32_t L,
+    uint32_t ht_cap,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    const int32_t* d_rk_indptr,
+    const int32_t* d_body_rels,
+    const float* d_rule_conf,
+    const int32_t* d_ent_rel_indptr,
+    const int32_t* d_ent_rel_ids,
+    const int32_t* d_ent_rel_tgt_indptr,
+    const int32_t* d_ent_rel_tgts,
+    int32_t* d_comp_keys,
+    float* d_comp_vals
+) {
+    if (B <= 0 || L < 2 || L > kMaxHop) return 0;
+    int split_k = 1;
+    if (B <= 64) split_k = 8;
+    else if (B <= 256) split_k = 4;
+    else if (B <= 1024) split_k = 2;
+    dim3 grid((uint32_t)B, (uint32_t)split_k);
+    query_lhop_arena_kernel<true><<<grid, 256>>>(
         B, L, ht_cap, d_q_h, d_q_r,
         d_rk_indptr, d_body_rels, d_rule_conf,
         d_ent_rel_indptr, d_ent_rel_ids, d_ent_rel_tgt_indptr, d_ent_rel_tgts,

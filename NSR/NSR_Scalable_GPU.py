@@ -62,6 +62,9 @@ def _get_scalable_lib() -> ctypes.CDLL:
     ]
     lib.launch_query_sparse_arena_device.restype = ctypes.c_int
 
+    lib.launch_query_sparse_arena_sum_device.argtypes = lib.launch_query_sparse_arena_device.argtypes
+    lib.launch_query_sparse_arena_sum_device.restype = ctypes.c_int
+
     lib.launch_c_3hop_mitm_device.argtypes = [
         ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
         ctypes.c_int32, ctypes.c_int32,

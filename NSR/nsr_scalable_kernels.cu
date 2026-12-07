@@ -181,6 +181,32 @@ __device__ __forceinline__ void ht_update_max(
     }
 }
 
+__device__ __forceinline__ void ht_update_add(
+    int32_t* keys,
+    float* vals,
+    uint32_t cap_mask,
+    int32_t ent,
+    float score
+) {
+    uint32_t slot = hash_ent(ent, cap_mask);
+    for (uint32_t probe = 0; probe <= cap_mask; ++probe) {
+        int32_t cur = keys[slot];
+        if (cur == ent) {
+            atomicAdd(&vals[slot], score);
+            return;
+        }
+        if (cur == -1) {
+            int32_t prev = atomicCAS(&keys[slot], -1, ent);
+            if (prev == -1 || prev == ent) {
+                atomicAdd(&vals[slot], score);
+                return;
+            }
+        }
+        slot = (slot + 1) & cap_mask;
+        if (probe > 128) return;
+    }
+}
+
 __device__ __forceinline__ bool lookup_ent_rel_range(
     int32_t u,
     int32_t r,
@@ -223,6 +249,7 @@ __device__ __forceinline__ bool lookup_ent_rel_range_warp(
     return out_beg < out_end;
 }
 
+template <bool SUM_COMP = false>
 __global__ void query_sparse_arena_kernel(
     int32_t B,
     int32_t K,
@@ -330,7 +357,8 @@ __global__ void query_sparse_arena_kernel(
                     for (int32_t ti = tb + lane; ti < te; ti += 32) {
                         const int32_t t = ent_rel_tgts[ti];
                         if (t != h) {
-                            ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                            if constexpr (SUM_COMP) ht_update_add(c_keys, c_vals, cap_mask, t, conf);
+                            else ht_update_max(c_keys, c_vals, cap_mask, t, conf);
                         }
                     }
                 }
@@ -357,7 +385,8 @@ __global__ void query_sparse_arena_kernel(
                         for (int32_t ti = tb + lane; ti < te; ti += 32) {
                             const int32_t t = ent_rel_tgts[ti];
                             if (t != h) {
-                                ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                                if constexpr (SUM_COMP) ht_update_add(c_keys, c_vals, cap_mask, t, conf);
+                                else ht_update_max(c_keys, c_vals, cap_mask, t, conf);
                             }
                         }
                     }
@@ -365,7 +394,8 @@ __global__ void query_sparse_arena_kernel(
                         for (int32_t ti = my_tb; ti < my_te; ++ti) {
                             const int32_t t = ent_rel_tgts[ti];
                             if (t != h) {
-                                ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                                if constexpr (SUM_COMP) ht_update_add(c_keys, c_vals, cap_mask, t, conf);
+                                else ht_update_max(c_keys, c_vals, cap_mask, t, conf);
                             }
                         }
                     }
@@ -399,7 +429,8 @@ __global__ void query_sparse_arena_kernel(
                     for (int32_t ti = tb + lane; ti < te; ti += 32) {
                         const int32_t t = ent_rel_tgts[ti];
                         if (t != h) {
-                            ht_update_max(c_keys, c_vals, cap_mask, t, conf);
+                            if constexpr (SUM_COMP) ht_update_add(c_keys, c_vals, cap_mask, t, conf);
+                            else ht_update_max(c_keys, c_vals, cap_mask, t, conf);
                         }
                     }
                 }
@@ -448,7 +479,60 @@ extern "C" int launch_query_sparse_arena_device(
         else if (B <= 1024) split_k = 2;
     }
     dim3 grid((uint32_t)B, (uint32_t)split_k);
-    query_sparse_arena_kernel<<<grid, threads>>>(
+    query_sparse_arena_kernel<false><<<grid, threads>>>(
+        B, K, ht_cap, d_q_h, d_q_r,
+        use_wrr, use_c2, use_c3, top_rules_fraction,
+        d_wrr_indptr, d_wrr_rp, d_wrr_val,
+        d_rk_r2_indptr, d_r2_ri, d_r2_rj, d_r2_conf,
+        d_rk_r3_indptr, d_r3_r1, d_r3_r2, d_r3_r3, d_r3_conf,
+        d_ent_rel_indptr, d_ent_rel_ids, d_ent_rel_tgt_indptr, d_ent_rel_tgts,
+        d_direct_keys, d_direct_vals, d_comp_keys, d_comp_vals
+    );
+    cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? 0 : (int)err;
+}
+
+extern "C" int launch_query_sparse_arena_sum_device(
+    int32_t B,
+    int32_t K,
+    uint32_t ht_cap,
+    const int32_t* d_q_h,
+    const int32_t* d_q_r,
+    int32_t use_wrr,
+    int32_t use_c2,
+    int32_t use_c3,
+    float top_rules_fraction,
+    const int32_t* d_wrr_indptr,
+    const int32_t* d_wrr_rp,
+    const float* d_wrr_val,
+    const int32_t* d_rk_r2_indptr,
+    const int32_t* d_r2_ri,
+    const int32_t* d_r2_rj,
+    const float* d_r2_conf,
+    const int32_t* d_rk_r3_indptr,
+    const int32_t* d_r3_r1,
+    const int32_t* d_r3_r2,
+    const int32_t* d_r3_r3,
+    const float* d_r3_conf,
+    const int32_t* d_ent_rel_indptr,
+    const int32_t* d_ent_rel_ids,
+    const int32_t* d_ent_rel_tgt_indptr,
+    const int32_t* d_ent_rel_tgts,
+    int32_t* d_direct_keys,
+    float* d_direct_vals,
+    int32_t* d_comp_keys,
+    float* d_comp_vals
+) {
+    if (B <= 0) return 0;
+    const int threads = 256;
+    int split_k = 1;
+    if (use_c2 || use_c3) {
+        if (B <= 64) split_k = 8;
+        else if (B <= 256) split_k = 4;
+        else if (B <= 1024) split_k = 2;
+    }
+    dim3 grid((uint32_t)B, (uint32_t)split_k);
+    query_sparse_arena_kernel<true><<<grid, threads>>>(
         B, K, ht_cap, d_q_h, d_q_r,
         use_wrr, use_c2, use_c3, top_rules_fraction,
         d_wrr_indptr, d_wrr_rp, d_wrr_val,
