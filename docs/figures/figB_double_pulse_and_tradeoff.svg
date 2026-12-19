@@ -1,0 +1,316 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 740" width="1280" height="740" style="background:#ffffff;font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <title>Figure B: Double-Pulse Response Signature (B1) &amp; Shock vs Switch Trade-off (B2/B3)</title>
+  <rect x="0" y="0" width="1280" height="740" fill="#ffffff"/>
+  <text x="24" y="34" font-size="19" font-weight="800" fill="#0f172a">Figure B: Double-Pulse Causal Signature (B1) &amp; Shock-Resistance vs Switching-Speed Trade-off (B2/B3)</text>
+  <text x="24" y="54" font-size="11.5" fill="#475569">Left: Exact FP64 Double-Pulse response &amp; 6-arm lesion/rescue (α=η=0.22, Δz₂=0 for Scalar EMA) | Right: Blind shock_then_switch trade-off (Disturb MRR vs Post-Switch MRR) | Commit 01763b1</text>
+  <rect x="24" y="74" width="600" height="304" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="38" y="96" font-size="13.5" font-weight="700" fill="#0f172a">B1 · WN18RR Double-Pulse Causal Arms (n=389 matched pairs)</text>
+  <text x="38" y="112" font-size="10.2" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">EMA Δz₂=8.88e-16 | ODE vs Theory err=1.36e-15 | Rescued err=0.00e+00</text>
+  <line x1="86" y1="317.7" x2="422" y2="317.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="321.2" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-4</text>
+  <line x1="86" y1="279.7" x2="422" y2="279.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="283.2" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-1</text>
+  <line x1="86" y1="241.8" x2="422" y2="241.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="245.3" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+2</text>
+  <line x1="86" y1="203.9" x2="422" y2="203.9" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="207.4" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+5</text>
+  <line x1="86" y1="165.9" x2="422" y2="165.9" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="169.4" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+8</text>
+  <line x1="86" y1="128.0" x2="422" y2="128.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="131.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+11</text>
+  <line x1="86" y1="267.1" x2="422" y2="267.1" stroke="#334155" stroke-width="1.3"/>
+  <line x1="86" y1="128" x2="86" y2="324" stroke="#334155" stroke-width="1.2"/>
+  <text x="40" y="226.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 40 226.0)">Δv₂ (×10⁻⁵)</text>
+  <rect x="99.0" y="149.5" width="13" height="117.6" rx="2" fill="#1d4ed8"/>
+  <rect x="115.0" y="267.1" width="13" height="36.7" rx="2" fill="#94a3b8" stroke="#1d4ed8" stroke-width="1"/>
+  <text x="114.0" y="339.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Intact ODE</text>
+  <rect x="155.0" y="267.1" width="13" height="36.7" rx="2" fill="#be123c"/>
+  <rect x="171.0" y="267.1" width="13" height="36.7" rx="2" fill="#94a3b8" stroke="#be123c" stroke-width="1"/>
+  <text x="170.0" y="339.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Inh-Only</text>
+  <rect x="211.0" y="267.1" width="13" height="1.0" rx="2" fill="#64748b"/>
+  <rect x="227.0" y="267.1" width="13" height="1.0" rx="2" fill="#94a3b8" stroke="#64748b" stroke-width="1"/>
+  <text x="226.0" y="339.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Uncoupled</text>
+  <rect x="267.0" y="267.1" width="13" height="14.3" rx="2" fill="#9333ea"/>
+  <rect x="283.0" y="267.1" width="13" height="14.2" rx="2" fill="#94a3b8" stroke="#9333ea" stroke-width="1"/>
+  <text x="282.0" y="339.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Shuffled W</text>
+  <rect x="323.0" y="149.5" width="13" height="117.6" rx="2" fill="#15803d"/>
+  <rect x="339.0" y="267.1" width="13" height="36.7" rx="2" fill="#94a3b8" stroke="#15803d" stroke-width="1"/>
+  <text x="338.0" y="339.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Rescued</text>
+  <rect x="379.0" y="149.5" width="13" height="117.6" rx="2" fill="#0284c7"/>
+  <rect x="395.0" y="267.1" width="13" height="36.7" rx="2" fill="#94a3b8" stroke="#0284c7" stroke-width="1"/>
+  <text x="394.0" y="339.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Linear Rec</text>
+  <rect x="86" y="352" width="11" height="9" rx="2" fill="#1d4ed8"/>
+  <text x="101" y="360" font-size="10" fill="#0f172a">Semantic Neighbor</text>
+  <rect x="221" y="352" width="11" height="9" rx="2" fill="#94a3b8" stroke="#334155" stroke-width="0.8"/>
+  <text x="236" y="360" font-size="10" fill="#0f172a">Matched Non-Neighbor</text>
+  <rect x="436.0" y="128.0" width="174.0" height="128.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="448.0" y="149.0" font-size="13" font-weight="700" fill="#0f172a">Decay t₂→t₂+8</text>
+  <text x="448.0" y="164.0" font-size="10.5" fill="#475569">×10⁻⁵</text>
+  <line x1="490.0" y1="218.0" x2="594.0" y2="218.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="221.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-4</text>
+  <line x1="490.0" y1="207.5" x2="594.0" y2="207.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="211.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-0</text>
+  <line x1="490.0" y1="197.0" x2="594.0" y2="197.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="200.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">3</text>
+  <line x1="490.0" y1="186.5" x2="594.0" y2="186.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="190.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">7</text>
+  <line x1="490.0" y1="176.0" x2="594.0" y2="176.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="179.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">11</text>
+  <line x1="490.0" y1="176.0" x2="490.0" y2="218.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="490.0" y1="218.0" x2="594.0" y2="218.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="490.0" y1="218.0" x2="490.0" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="490.0" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+0</text>
+  <line x1="507.3" y1="218.0" x2="507.3" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="507.3" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569"></text>
+  <line x1="524.7" y1="218.0" x2="524.7" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="524.7" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+2</text>
+  <line x1="542.0" y1="218.0" x2="542.0" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="542.0" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569"></text>
+  <line x1="559.3" y1="218.0" x2="559.3" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="559.3" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+4</text>
+  <line x1="576.7" y1="218.0" x2="576.7" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="576.7" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569"></text>
+  <line x1="594.0" y1="218.0" x2="594.0" y2="222.0" stroke="#334155" stroke-width="1"/>
+  <text x="594.0" y="234.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+6</text>
+  <text x="450.0" y="197.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 450.0 197.0)"></text>
+  <polyline points="490.0,206.9 507.3,206.9 524.7,206.9 542.0,206.9 559.3,206.9 576.7,206.9 594.0,206.9" fill="none" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="3,2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="490.0" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="507.3" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="524.7" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="542.0" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="559.3" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="576.7" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="594.0" cy="206.9" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <polyline points="490.0,215.1 507.3,213.3 524.7,211.9 542.0,210.8 559.3,210.0 576.7,209.3 594.0,208.8" fill="none" stroke="#64748b" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="490.0" cy="215.1" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="507.3" cy="213.3" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="524.7" cy="211.9" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="542.0" cy="210.8" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="559.3" cy="210.0" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="576.7" cy="209.3" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="594.0" cy="208.8" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <polyline points="490.0,180.3 507.3,185.5 524.7,189.7 542.0,193.1 559.3,195.8 576.7,198.0 594.0,199.7" fill="none" stroke="#1d4ed8" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="490.0" cy="180.3" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="507.3" cy="185.5" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="524.7" cy="189.7" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="542.0" cy="193.1" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="559.3" cy="195.8" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="576.7" cy="198.0" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="594.0" cy="199.7" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="436" y="266" width="174" height="74" rx="6" fill="#fff" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="444" y="282" font-size="10" font-weight="700" fill="#0f172a">Subthreshold Probe (v&lt;0)</text>
+  <text x="444" y="300" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1d4ed8">ReLU ODE : 0.00e+00</text>
+  <text x="444" y="316" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0284c7">Linear   : 0.00e+00</text>
+  <text x="444" y="331" font-size="9" fill="#475569">n=0 exact gating sep.</text>
+  <rect x="24" y="394" width="600" height="304" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="38" y="416" font-size="13.5" font-weight="700" fill="#0f172a">B1 · FB15K-237 Double-Pulse Causal Arms (n=334 matched pairs)</text>
+  <text x="38" y="432" font-size="10.2" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">EMA Δz₂=8.88e-16 | ODE vs Theory err=1.13e-15 | Rescued err=0.00e+00</text>
+  <line x1="86" y1="634.7" x2="422" y2="634.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="638.2" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-4</text>
+  <line x1="86" y1="597.3" x2="422" y2="597.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="600.8" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-2</text>
+  <line x1="86" y1="560.0" x2="422" y2="560.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="563.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+0</text>
+  <line x1="86" y1="522.7" x2="422" y2="522.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="526.2" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+2</text>
+  <line x1="86" y1="485.3" x2="422" y2="485.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="488.8" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+4</text>
+  <line x1="86" y1="448.0" x2="422" y2="448.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="80" y="451.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+6</text>
+  <line x1="86" y1="560.0" x2="422" y2="560.0" stroke="#334155" stroke-width="1.3"/>
+  <line x1="86" y1="448" x2="86" y2="644" stroke="#334155" stroke-width="1.2"/>
+  <text x="40" y="546.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 40 546.0)">Δv₂ (×10⁻⁵)</text>
+  <rect x="99.0" y="483.2" width="13" height="76.8" rx="2" fill="#1d4ed8"/>
+  <rect x="115.0" y="560.0" width="13" height="54.1" rx="2" fill="#94a3b8" stroke="#1d4ed8" stroke-width="1"/>
+  <text x="114.0" y="659.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Intact ODE</text>
+  <rect x="155.0" y="560.0" width="13" height="54.1" rx="2" fill="#be123c"/>
+  <rect x="171.0" y="560.0" width="13" height="54.1" rx="2" fill="#94a3b8" stroke="#be123c" stroke-width="1"/>
+  <text x="170.0" y="659.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Inh-Only</text>
+  <rect x="211.0" y="560.0" width="13" height="1.0" rx="2" fill="#64748b"/>
+  <rect x="227.0" y="560.0" width="13" height="1.0" rx="2" fill="#94a3b8" stroke="#64748b" stroke-width="1"/>
+  <text x="226.0" y="659.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Uncoupled</text>
+  <rect x="267.0" y="560.0" width="13" height="8.6" rx="2" fill="#9333ea"/>
+  <rect x="283.0" y="560.0" width="13" height="4.2" rx="2" fill="#94a3b8" stroke="#9333ea" stroke-width="1"/>
+  <text x="282.0" y="659.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Shuffled W</text>
+  <rect x="323.0" y="483.2" width="13" height="76.8" rx="2" fill="#15803d"/>
+  <rect x="339.0" y="560.0" width="13" height="54.1" rx="2" fill="#94a3b8" stroke="#15803d" stroke-width="1"/>
+  <text x="338.0" y="659.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Rescued</text>
+  <rect x="379.0" y="483.2" width="13" height="76.8" rx="2" fill="#0284c7"/>
+  <rect x="395.0" y="560.0" width="13" height="54.1" rx="2" fill="#94a3b8" stroke="#0284c7" stroke-width="1"/>
+  <text x="394.0" y="659.0" text-anchor="middle" font-size="9" font-weight="600" fill="#0f172a">Linear Rec</text>
+  <rect x="86" y="672" width="11" height="9" rx="2" fill="#1d4ed8"/>
+  <text x="101" y="680" font-size="10" fill="#0f172a">Semantic Neighbor</text>
+  <rect x="221" y="672" width="11" height="9" rx="2" fill="#94a3b8" stroke="#334155" stroke-width="0.8"/>
+  <text x="236" y="680" font-size="10" fill="#0f172a">Matched Non-Neighbor</text>
+  <rect x="436.0" y="448.0" width="174.0" height="128.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="448.0" y="469.0" font-size="13" font-weight="700" fill="#0f172a">Decay t₂→t₂+8</text>
+  <text x="448.0" y="484.0" font-size="10.5" fill="#475569">×10⁻⁵</text>
+  <line x1="490.0" y1="538.0" x2="594.0" y2="538.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="541.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-4</text>
+  <line x1="490.0" y1="527.5" x2="594.0" y2="527.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="531.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">-2</text>
+  <line x1="490.0" y1="517.0" x2="594.0" y2="517.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="520.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">1</text>
+  <line x1="490.0" y1="506.5" x2="594.0" y2="506.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="510.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">3</text>
+  <line x1="490.0" y1="496.0" x2="594.0" y2="496.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="484.0" y="499.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">6</text>
+  <line x1="490.0" y1="496.0" x2="490.0" y2="538.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="490.0" y1="538.0" x2="594.0" y2="538.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="490.0" y1="538.0" x2="490.0" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="490.0" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+0</text>
+  <line x1="507.3" y1="538.0" x2="507.3" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="507.3" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569"></text>
+  <line x1="524.7" y1="538.0" x2="524.7" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="524.7" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+2</text>
+  <line x1="542.0" y1="538.0" x2="542.0" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="542.0" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569"></text>
+  <line x1="559.3" y1="538.0" x2="559.3" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="559.3" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+4</text>
+  <line x1="576.7" y1="538.0" x2="576.7" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="576.7" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569"></text>
+  <line x1="594.0" y1="538.0" x2="594.0" y2="542.0" stroke="#334155" stroke-width="1"/>
+  <text x="594.0" y="554.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">+6</text>
+  <text x="450.0" y="517.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 450.0 517.0)"></text>
+  <polyline points="490.0,520.8 507.3,520.8 524.7,520.8 542.0,520.8 559.3,520.8 576.7,520.8 594.0,520.8" fill="none" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="3,2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="490.0" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="507.3" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="524.7" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="542.0" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="559.3" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="576.7" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="594.0" cy="520.8" r="1.8" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <polyline points="490.0,533.6 507.3,530.8 524.7,528.7 542.0,527.0 559.3,525.7 576.7,524.6 594.0,523.8" fill="none" stroke="#64748b" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="490.0" cy="533.6" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="507.3" cy="530.8" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="524.7" cy="528.7" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="542.0" cy="527.0" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="559.3" cy="525.7" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="576.7" cy="524.6" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="594.0" cy="523.8" r="2.2" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <polyline points="490.0,502.6 507.3,506.2 524.7,509.1 542.0,511.4 559.3,513.2 576.7,514.7 594.0,515.9" fill="none" stroke="#1d4ed8" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="490.0" cy="502.6" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="507.3" cy="506.2" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="524.7" cy="509.1" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="542.0" cy="511.4" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="559.3" cy="513.2" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="576.7" cy="514.7" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="594.0" cy="515.9" r="2.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="436" y="586" width="174" height="74" rx="6" fill="#fff" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="444" y="602" font-size="10" font-weight="700" fill="#0f172a">Subthreshold Probe (v&lt;0)</text>
+  <text x="444" y="620" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#1d4ed8">ReLU ODE : 0.00e+00</text>
+  <text x="444" y="636" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0284c7">Linear   : 2.90e-05</text>
+  <text x="444" y="651" font-size="9" fill="#475569">n=3 exact gating sep.</text>
+  <rect x="646" y="74" width="610" height="304" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="660" y="96" font-size="13.5" font-weight="700" fill="#0f172a">B2 · WN18RR Shock-Resistance vs Switching Trade-off (shock_then_switch)</text>
+  <text x="660" y="112" font-size="10.2" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">Coupled - TunedEMA: ΔDisturb=+0.0011, ΔPost=-0.0046, ΔHM=-0.0017 [可由更简单方案解释]</text>
+  <line x1="708.0" y1="128" x2="708.0" y2="326" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="326.0" x2="1090" y2="326.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="708.0" y="341" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.260</text>
+  <text x="702" y="329.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.360</text>
+  <line x1="803.5" y1="128" x2="803.5" y2="326" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="276.5" x2="1090" y2="276.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="803.5" y="341" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.315</text>
+  <text x="702" y="280.0" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.380</text>
+  <line x1="899.0" y1="128" x2="899.0" y2="326" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="227.0" x2="1090" y2="227.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="899.0" y="341" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.370</text>
+  <text x="702" y="230.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.400</text>
+  <line x1="994.5" y1="128" x2="994.5" y2="326" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="177.5" x2="1090" y2="177.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="994.5" y="341" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.425</text>
+  <text x="702" y="181.0" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.420</text>
+  <line x1="1090.0" y1="128" x2="1090.0" y2="326" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="128.0" x2="1090" y2="128.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1090.0" y="341" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.480</text>
+  <text x="702" y="131.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.440</text>
+  <line x1="708" y1="128" x2="708" y2="326" stroke="#334155" stroke-width="1.2"/>
+  <line x1="708" y1="326" x2="1090" y2="326" stroke="#334155" stroke-width="1.2"/>
+  <text x="899.0" y="359" text-anchor="middle" font-size="10.5" fill="#475569">Shock Resistance (Disturbance MRR ↑)</text>
+  <text x="662" y="227.0" text-anchor="middle" font-size="10.5" fill="#475569" transform="rotate(-90 662 227.0)">Switch Recovery (Post MRR ↑)</text>
+  <polyline points="845.1,131.5 854.9,154.0 864.7,174.9 874.5,194.4 884.3,212.6 894.1,229.6 903.9,245.6 913.7,260.6 923.5,274.7 933.3,288.1 943.1,300.7 952.9,312.6 962.7,323.9" fill="none" stroke="#1d4ed8" stroke-opacity="0.35" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <text x="1104" y="136" font-size="9.5" font-weight="700" fill="#0f172a">Method (HM)</text>
+  <circle cx="916.1" cy="264.2" r="6.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="150" r="3.8" fill="#1d4ed8"/>
+  <text x="1118" y="153" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Coupled ODE 0.3824</text>
+  <polygon points="916.1,259.3 922.1,265.3 916.1,271.3 910.1,265.3" fill="#0284c7" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="170" r="3.8" fill="#0284c7"/>
+  <text x="1118" y="173" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Linear Rec  0.3822</text>
+  <rect x="908.3" y="246.7" width="12.0" height="12.0" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="190" r="3.8" fill="#ea580c"/>
+  <text x="1118" y="193" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Tuned EMA+1 0.3841</text>
+  <polygon points="916.8,241.9 909.3,255.9 924.3,255.9" fill="#059669" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="210" r="3.8" fill="#059669"/>
+  <text x="1118" y="213" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">GS+EMA (FF) 0.3855</text>
+  <circle cx="901.5" cy="245.9" r="5.2" fill="#be123c" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="230" r="3.8" fill="#be123c"/>
+  <text x="1118" y="233" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">NoSemExc    0.3816</text>
+  <circle cx="900.6" cy="250.4" r="5.0" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="250" r="3.8" fill="#64748b"/>
+  <text x="1118" y="253" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Uncoupled   0.3805</text>
+  <rect x="922.7" y="282.1" width="10.0" height="10.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="270" r="3.8" fill="#d97706"/>
+  <text x="1118" y="273" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Dual-EMA    0.3811</text>
+  <rect x="741.2" y="217.7" width="9.6" height="9.6" fill="#9333ea" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="290" r="3.8" fill="#9333ea"/>
+  <text x="1118" y="293" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">GTF-4       0.3313</text>
+  <polygon points="1025.1,204.1 1031.1,210.1 1025.1,216.1 1019.1,210.1" fill="#334155" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="310" r="3.8" fill="#334155"/>
+  <text x="1118" y="313" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">EntRunAvg   0.4240</text>
+  <rect x="646" y="394" width="610" height="304" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="660" y="416" font-size="13.5" font-weight="700" fill="#0f172a">B2 · FB15K-237 Shock-Resistance vs Switching Trade-off (shock_then_switch)</text>
+  <text x="660" y="432" font-size="10.2" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">Coupled - TunedEMA: ΔDisturb=+0.0001, ΔPost=-0.0041, ΔHM=-0.0012 [可由更简单方案解释]</text>
+  <line x1="708.0" y1="448" x2="708.0" y2="646" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="646.0" x2="1090" y2="646.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="708.0" y="661" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.100</text>
+  <text x="702" y="649.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.200</text>
+  <line x1="803.5" y1="448" x2="803.5" y2="646" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="596.5" x2="1090" y2="596.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="803.5" y="661" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.145</text>
+  <text x="702" y="600.0" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.225</text>
+  <line x1="899.0" y1="448" x2="899.0" y2="646" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="547.0" x2="1090" y2="547.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="899.0" y="661" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.190</text>
+  <text x="702" y="550.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.250</text>
+  <line x1="994.5" y1="448" x2="994.5" y2="646" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="497.5" x2="1090" y2="497.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="994.5" y="661" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.235</text>
+  <text x="702" y="501.0" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.275</text>
+  <line x1="1090.0" y1="448" x2="1090.0" y2="646" stroke="#e2e8f0" stroke-width="1"/>
+  <line x1="708" y1="448.0" x2="1090" y2="448.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1090.0" y="661" text-anchor="middle" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.280</text>
+  <text x="702" y="451.5" text-anchor="end" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.300</text>
+  <line x1="708" y1="448" x2="708" y2="646" stroke="#334155" stroke-width="1.2"/>
+  <line x1="708" y1="646" x2="1090" y2="646" stroke="#334155" stroke-width="1.2"/>
+  <text x="899.0" y="679" text-anchor="middle" font-size="10.5" fill="#475569">Shock Resistance (Disturbance MRR ↑)</text>
+  <text x="662" y="547.0" text-anchor="middle" font-size="10.5" fill="#475569" transform="rotate(-90 662 547.0)">Switch Recovery (Post MRR ↑)</text>
+  <polyline points="786.4,454.7 796.2,493.4 805.9,525.4 815.7,552.1 825.5,574.9 835.3,594.5 845.1,611.6 854.9,626.5 864.7,639.8" fill="none" stroke="#1d4ed8" stroke-opacity="0.35" stroke-width="1.4" stroke-dasharray="4,3"/>
+  <text x="1104" y="456" font-size="9.5" font-weight="700" fill="#0f172a">Method (HM)</text>
+  <circle cx="824.1" cy="571.9" r="6.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="470" r="3.8" fill="#1d4ed8"/>
+  <text x="1118" y="473" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Coupled ODE 0.1874</text>
+  <polygon points="824.0,566.0 830.0,572.0 824.0,578.0 818.0,572.0" fill="#0284c7" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="490" r="3.8" fill="#0284c7"/>
+  <text x="1118" y="493" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Linear Rec  0.1873</text>
+  <rect x="817.9" y="557.8" width="12.0" height="12.0" fill="#ea580c" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="510" r="3.8" fill="#ea580c"/>
+  <text x="1118" y="513" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Tuned EMA+1 0.1885</text>
+  <polygon points="824.8,546.3 817.3,560.3 832.3,560.3" fill="#059669" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="530" r="3.8" fill="#059669"/>
+  <text x="1118" y="533" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">GS+EMA (FF) 0.1904</text>
+  <circle cx="816.0" cy="546.3" r="5.2" fill="#be123c" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="550" r="3.8" fill="#be123c"/>
+  <text x="1118" y="553" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">NoSemExc    0.1883</text>
+  <circle cx="815.6" cy="560.2" r="5.0" fill="#64748b" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="570" r="3.8" fill="#64748b"/>
+  <text x="1118" y="573" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Uncoupled   0.1861</text>
+  <rect x="823.0" y="607.7" width="10.0" height="10.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="590" r="3.8" fill="#d97706"/>
+  <text x="1118" y="593" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">Dual-EMA    0.1818</text>
+  <rect x="741.0" y="500.5" width="9.6" height="9.6" fill="#9333ea" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="610" r="3.8" fill="#9333ea"/>
+  <text x="1118" y="613" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">GTF-4       0.1642</text>
+  <polygon points="1026.9,522.8 1032.9,528.8 1026.9,534.8 1020.9,528.8" fill="#334155" stroke="#fff" stroke-width="1"/>
+  <circle cx="1109" cy="630" r="3.8" fill="#334155"/>
+  <text x="1118" y="633" font-size="9.5" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#0f172a">EntRunAvg   0.2546</text>
+</svg>

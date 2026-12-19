@@ -1,0 +1,273 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 620" width="1280" height="620" style="background:#ffffff;font-family:'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+  <title>Figure C: Fixed-Budget Rolling Real-TKG Scheduling (ICEWS14, WIKI, YAGO)</title>
+  <rect x="0" y="0" width="1280" height="620" fill="#ffffff"/>
+  <text x="24" y="34" font-size="19" font-weight="800" fill="#0f172a">Figure C: Fixed-Budget Rolling Real-TKG Scheduling (L=32 Blind Windows) — Future MRR &amp; Real Adaptation Cost</text>
+  <text x="24" y="54" font-size="11.5" fill="#475569">Strict chronological Fit / 16w Val / 32w Blind-Test | Equal budget B∈{4, 8, 16} sleeps (12.5% / 25% / 50%) | Commit 01763b1 (dirty=False)</text>
+  <line x1="24" y1="74" x2="48" y2="74" stroke="#1d4ed8" stroke-width="2.6"/>
+  <text x="54" y="78" font-size="11" font-weight="600" fill="#0f172a">CLS Full Process-S</text>
+  <line x1="195.0" y1="74" x2="219.0" y2="74" stroke="#0f766e" stroke-width="2.2" stroke-dasharray="5,3"/>
+  <text x="225.0" y="78" font-size="11" font-weight="600" fill="#0f172a">Periodic (Uniform)</text>
+  <line x1="366.0" y1="74" x2="390.0" y2="74" stroke="#d97706" stroke-width="2.1"/>
+  <text x="396.0" y="78" font-size="11" font-weight="600" fill="#0f172a">Cumulative Edge Count</text>
+  <line x1="556.5" y1="74" x2="580.5" y2="74" stroke="#7c3aed" stroke-width="1.9" stroke-dasharray="3,3"/>
+  <text x="586.5" y="78" font-size="11" font-weight="600" fill="#0f172a">Single-Wave ΔP</text>
+  <line x1="701.5" y1="74" x2="725.5" y2="74" stroke="#6b7280" stroke-width="1.9" stroke-dasharray="2,2"/>
+  <text x="731.5" y="78" font-size="11" font-weight="600" fill="#0f172a">Random-5 Mean</text>
+  <line x1="840.0" y1="74" x2="864.0" y2="74" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6,3"/>
+  <text x="870.0" y="78" font-size="11" font-weight="600" fill="#0f172a">Never / Always Ref</text>
+  <rect x="24.0" y="94.0" width="396.0" height="268.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="36.0" y="115.0" font-size="13" font-weight="700" fill="#0f172a">ICEWS14 · Future Causal MRR (L=32)</text>
+  <text x="36.0" y="130.0" font-size="10.5" fill="#475569">25%: CLS=0.0880 vs PermMap=0.0878 | Never=0.0869 Always=0.0864</text>
+  <line x1="78.0" y1="324.0" x2="404.0" y2="324.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="327.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.084</text>
+  <line x1="78.0" y1="278.5" x2="404.0" y2="278.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="282.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.086</text>
+  <line x1="78.0" y1="233.0" x2="404.0" y2="233.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="236.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.087</text>
+  <line x1="78.0" y1="187.5" x2="404.0" y2="187.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="191.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.089</text>
+  <line x1="78.0" y1="142.0" x2="404.0" y2="142.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="145.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.090</text>
+  <line x1="78.0" y1="142.0" x2="78.0" y2="324.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="78.0" y1="324.0" x2="404.0" y2="324.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="78.0" y1="324.0" x2="78.0" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="78.0" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">12.5% (4)</text>
+  <line x1="186.7" y1="324.0" x2="186.7" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="186.7" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">25% (8)</text>
+  <line x1="404.0" y1="324.0" x2="404.0" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="404.0" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">50% (16)</text>
+  <text x="38.0" y="233.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 38.0 233.0)">Future Causal MRR</text>
+  <polyline points="78.0,256.0 186.7,256.0 404.0,256.0" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="6,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="256.0" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="256.0" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="256.0" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,225.9 186.7,234.4 404.0,245.2" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="2,2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="225.9" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="234.4" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="245.2" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,241.7 186.7,237.3 404.0,228.4" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="3,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="241.7" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="237.3" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="228.4" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,212.8 186.7,208.7 404.0,250.0" fill="none" stroke="#d97706" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="212.8" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="208.7" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="250.0" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,212.2 186.7,215.1 404.0,260.5" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-dasharray="5,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="212.2" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="215.1" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="260.5" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,223.3 186.7,205.5 404.0,252.2" fill="none" stroke="#1d4ed8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="223.3" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="205.5" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="252.2" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="84.0" y="147.0" width="210.0" height="18" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="90.0" y="159.0" font-size="9.5" font-weight="600" fill="#0f172a">25% Δ(CLS-Per)=+0.00030 [可由更简单方案解释]</text>
+  <rect x="24.0" y="378.0" width="396.0" height="218.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="36.0" y="399.0" font-size="13" font-weight="700" fill="#0f172a">ICEWS14 · Real Wall-Clock Adaptation Cost</text>
+  <text x="36.0" y="414.0" font-size="10.5" fill="#475569">Always-32 ref = 39.3s | Matched replay cap per sleep</text>
+  <line x1="78.0" y1="558.0" x2="404.0" y2="558.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="561.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.0</text>
+  <line x1="78.0" y1="525.0" x2="404.0" y2="525.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="528.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">7.7</text>
+  <line x1="78.0" y1="492.0" x2="404.0" y2="492.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="495.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">15.5</text>
+  <line x1="78.0" y1="459.0" x2="404.0" y2="459.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="462.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">23.2</text>
+  <line x1="78.0" y1="426.0" x2="404.0" y2="426.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="72.0" y="429.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">31.0</text>
+  <line x1="78.0" y1="426.0" x2="78.0" y2="558.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="78.0" y1="558.0" x2="404.0" y2="558.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="78.0" y1="558.0" x2="78.0" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="78.0" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">12.5% (4)</text>
+  <line x1="186.7" y1="558.0" x2="186.7" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="186.7" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">25% (8)</text>
+  <line x1="404.0" y1="558.0" x2="404.0" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="404.0" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">50% (16)</text>
+  <text x="241.0" y="589.0" text-anchor="middle" font-size="10.5" fill="#475569">Sleep Budget (% of 32 windows)</text>
+  <text x="38.0" y="492.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 38.0 492.0)">Cum. Adapt Sec (s)</text>
+  <polyline points="78.0,499.9 186.7,484.3 404.0,451.4" fill="none" stroke="#d97706" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="499.9" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="484.3" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="451.4" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,495.2 186.7,478.7 404.0,446.3" fill="none" stroke="#0f766e" stroke-width="2.1" stroke-dasharray="5,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="495.2" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="478.7" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="446.3" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <polyline points="78.0,495.9 186.7,477.3 404.0,446.1" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="78.0" cy="495.9" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="186.7" cy="477.3" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="404.0" cy="446.1" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="84.0" y="431.0" width="288.4" height="18" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="90.0" y="443.0" font-size="9.5" font-weight="600" fill="#0f172a">25% Cost: CLS=18.9s vs Per=18.6s (2.1× vs Always)</text>
+  <rect x="438.0" y="94.0" width="396.0" height="268.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="450.0" y="115.0" font-size="13" font-weight="700" fill="#0f172a">WIKI · Future Causal MRR (L=32)</text>
+  <text x="450.0" y="130.0" font-size="10.5" fill="#475569">25%: CLS=0.2512 vs PermMap=0.2512 | Never=0.2060 Always=0.2518</text>
+  <line x1="492.0" y1="324.0" x2="818.0" y2="324.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="327.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.202</text>
+  <line x1="492.0" y1="278.5" x2="818.0" y2="278.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="282.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.217</text>
+  <line x1="492.0" y1="233.0" x2="818.0" y2="233.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="236.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.232</text>
+  <line x1="492.0" y1="187.5" x2="818.0" y2="187.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="191.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.248</text>
+  <line x1="492.0" y1="142.0" x2="818.0" y2="142.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="145.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.263</text>
+  <line x1="492.0" y1="142.0" x2="492.0" y2="324.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="492.0" y1="324.0" x2="818.0" y2="324.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="492.0" y1="324.0" x2="492.0" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="492.0" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">12.5% (4)</text>
+  <line x1="600.7" y1="324.0" x2="600.7" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="600.7" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">25% (8)</text>
+  <line x1="818.0" y1="324.0" x2="818.0" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="818.0" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">50% (16)</text>
+  <text x="452.0" y="233.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 452.0 233.0)"></text>
+  <polyline points="492.0,174.7 600.7,174.7 818.0,174.7" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="6,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="174.7" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="174.7" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="174.7" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,230.4 600.7,207.6 818.0,187.5" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="2,2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="230.4" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="207.6" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="187.5" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,291.3 600.7,261.6 818.0,198.7" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="3,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="291.3" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="261.6" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="198.7" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,216.0 600.7,181.5 818.0,195.8" fill="none" stroke="#d97706" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="216.0" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="181.5" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="195.8" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,229.1 600.7,193.7 818.0,176.1" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-dasharray="5,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="229.1" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="193.7" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="176.1" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,205.4 600.7,176.5 818.0,175.4" fill="none" stroke="#1d4ed8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="205.4" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="176.5" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="175.4" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="498.0" y="147.0" width="204.4" height="18" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="504.0" y="159.0" font-size="9.5" font-weight="600" fill="#0f172a">25% Δ(CLS-Per)=+0.00577 [现有样本无法区分]</text>
+  <rect x="438.0" y="378.0" width="396.0" height="218.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="450.0" y="399.0" font-size="13" font-weight="700" fill="#0f172a">WIKI · Real Wall-Clock Adaptation Cost</text>
+  <text x="450.0" y="414.0" font-size="10.5" fill="#475569">Always-32 ref = 9.0s | Matched replay cap per sleep</text>
+  <line x1="492.0" y1="558.0" x2="818.0" y2="558.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="561.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.0</text>
+  <line x1="492.0" y1="525.0" x2="818.0" y2="525.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="528.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">1.6</text>
+  <line x1="492.0" y1="492.0" x2="818.0" y2="492.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="495.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">3.1</text>
+  <line x1="492.0" y1="459.0" x2="818.0" y2="459.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="462.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">4.7</text>
+  <line x1="492.0" y1="426.0" x2="818.0" y2="426.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="486.0" y="429.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">6.2</text>
+  <line x1="492.0" y1="426.0" x2="492.0" y2="558.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="492.0" y1="558.0" x2="818.0" y2="558.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="492.0" y1="558.0" x2="492.0" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="492.0" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">12.5% (4)</text>
+  <line x1="600.7" y1="558.0" x2="600.7" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="600.7" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">25% (8)</text>
+  <line x1="818.0" y1="558.0" x2="818.0" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="818.0" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">50% (16)</text>
+  <text x="655.0" y="589.0" text-anchor="middle" font-size="10.5" fill="#475569">Sleep Budget (% of 32 windows)</text>
+  <text x="452.0" y="492.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 452.0 492.0)"></text>
+  <polyline points="492.0,502.6 600.7,483.8 818.0,446.1" fill="none" stroke="#d97706" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="502.6" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="483.8" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="446.1" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,504.2 600.7,486.4 818.0,446.8" fill="none" stroke="#0f766e" stroke-width="2.1" stroke-dasharray="5,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="504.2" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="486.4" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="446.8" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <polyline points="492.0,507.9 600.7,490.2 818.0,448.1" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="492.0" cy="507.9" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="600.7" cy="490.2" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="818.0" cy="448.1" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="498.0" y="431.0" width="277.2" height="18" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="504.0" y="443.0" font-size="9.5" font-weight="600" fill="#0f172a">25% Cost: CLS=3.2s vs Per=3.4s (2.8× vs Always)</text>
+  <rect x="852.0" y="94.0" width="396.0" height="268.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="864.0" y="115.0" font-size="13" font-weight="700" fill="#0f172a">YAGO · Future Causal MRR (L=32)</text>
+  <text x="864.0" y="130.0" font-size="10.5" fill="#475569">25%: CLS=0.2516 vs PermMap=0.2566 | Never=0.2531 Always=0.2557</text>
+  <line x1="906.0" y1="324.0" x2="1232.0" y2="324.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="327.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.242</text>
+  <line x1="906.0" y1="278.5" x2="1232.0" y2="278.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="282.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.249</text>
+  <line x1="906.0" y1="233.0" x2="1232.0" y2="233.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="236.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.256</text>
+  <line x1="906.0" y1="187.5" x2="1232.0" y2="187.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="191.0" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.263</text>
+  <line x1="906.0" y1="142.0" x2="1232.0" y2="142.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="145.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.270</text>
+  <line x1="906.0" y1="142.0" x2="906.0" y2="324.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="906.0" y1="324.0" x2="1232.0" y2="324.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="906.0" y1="324.0" x2="906.0" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="906.0" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">12.5% (4)</text>
+  <line x1="1014.7" y1="324.0" x2="1014.7" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="1014.7" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">25% (8)</text>
+  <line x1="1232.0" y1="324.0" x2="1232.0" y2="328.0" stroke="#334155" stroke-width="1"/>
+  <text x="1232.0" y="340.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">50% (16)</text>
+  <text x="866.0" y="233.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 866.0 233.0)"></text>
+  <polyline points="906.0,232.7 1014.7,232.7 1232.0,232.7" fill="none" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="6,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="232.7" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="232.7" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="232.7" r="0" fill="#94a3b8" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,263.0 1014.7,262.7 1232.0,286.3" fill="none" stroke="#6b7280" stroke-width="1.8" stroke-dasharray="2,2" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="263.0" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="262.7" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="286.3" r="2.8" fill="#6b7280" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,276.7 1014.7,263.2 1232.0,203.7" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="3,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="276.7" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="263.2" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="203.7" r="2.8" fill="#7c3aed" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,266.5 1014.7,239.4 1232.0,219.6" fill="none" stroke="#d97706" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="266.5" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="239.4" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="219.6" r="3.2" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,291.3 1014.7,236.2 1232.0,219.8" fill="none" stroke="#0f766e" stroke-width="2.2" stroke-dasharray="5,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="291.3" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="236.2" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="219.8" r="3.2" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,174.7 1014.7,258.8 1232.0,219.8" fill="none" stroke="#1d4ed8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="174.7" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="258.8" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="219.8" r="3.8" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="912.0" y="147.0" width="204.4" height="18" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="918.0" y="159.0" font-size="9.5" font-weight="600" fill="#0f172a">25% Δ(CLS-Per)=-0.00348 [现有样本无法区分]</text>
+  <rect x="852.0" y="378.0" width="396.0" height="218.0" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="864.0" y="399.0" font-size="13" font-weight="700" fill="#0f172a">YAGO · Real Wall-Clock Adaptation Cost</text>
+  <text x="864.0" y="414.0" font-size="10.5" fill="#475569">Always-32 ref = 6.4s | Matched replay cap per sleep</text>
+  <line x1="906.0" y1="558.0" x2="1232.0" y2="558.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="561.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">0.0</text>
+  <line x1="906.0" y1="525.0" x2="1232.0" y2="525.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="528.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">1.1</text>
+  <line x1="906.0" y1="492.0" x2="1232.0" y2="492.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="495.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">2.2</text>
+  <line x1="906.0" y1="459.0" x2="1232.0" y2="459.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="462.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">3.3</text>
+  <line x1="906.0" y1="426.0" x2="1232.0" y2="426.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="429.5" text-anchor="end" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">4.5</text>
+  <line x1="906.0" y1="426.0" x2="906.0" y2="558.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="906.0" y1="558.0" x2="1232.0" y2="558.0" stroke="#334155" stroke-width="1.2"/>
+  <line x1="906.0" y1="558.0" x2="906.0" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="906.0" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">12.5% (4)</text>
+  <line x1="1014.7" y1="558.0" x2="1014.7" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="1014.7" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">25% (8)</text>
+  <line x1="1232.0" y1="558.0" x2="1232.0" y2="562.0" stroke="#334155" stroke-width="1"/>
+  <text x="1232.0" y="574.0" text-anchor="middle" font-size="10" font-family="'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace" fill="#475569">50% (16)</text>
+  <text x="1069.0" y="589.0" text-anchor="middle" font-size="10.5" fill="#475569">Sleep Budget (% of 32 windows)</text>
+  <text x="866.0" y="492.0" text-anchor="middle" font-size="10" fill="#475569" transform="rotate(-90 866.0 492.0)"></text>
+  <polyline points="906.0,508.2 1014.7,492.1 1232.0,454.1" fill="none" stroke="#d97706" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="508.2" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="492.1" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="454.1" r="3.0" fill="#d97706" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,502.3 1014.7,492.5 1232.0,446.1" fill="none" stroke="#0f766e" stroke-width="2.1" stroke-dasharray="5,3" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="502.3" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="492.5" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="446.1" r="3.0" fill="#0f766e" stroke="#fff" stroke-width="1"/>
+  <polyline points="906.0,505.3 1014.7,491.1 1232.0,453.6" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="906.0" cy="505.3" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1014.7" cy="491.1" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <circle cx="1232.0" cy="453.6" r="3.5" fill="#1d4ed8" stroke="#fff" stroke-width="1"/>
+  <rect x="912.0" y="431.0" width="277.2" height="18" rx="4" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e1" stroke-width="0.8"/>
+  <text x="918.0" y="443.0" font-size="9.5" font-weight="600" fill="#0f172a">25% Cost: CLS=2.3s vs Per=2.2s (2.8× vs Always)</text>
+</svg>
